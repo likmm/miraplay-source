@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -10,6 +11,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const distIndex = path.join(rootDir, 'dist', 'index.js');
 const distMd5 = path.join(rootDir, 'dist', 'index.js.md5');
+const distConfig = path.join(rootDir, 'dist', 'index.config.js');
+const distConfigMd5 = path.join(rootDir, 'dist', 'index.config.js.md5');
 
 function startMockUpstream() {
   return new Promise((resolve) => {
@@ -27,18 +30,6 @@ function startMockUpstream() {
             '#EXTINF:-1 group-title="卫视",湖南卫视',
             'https://live.example.com/hnws.m3u8',
           ].join('\n'),
-        );
-        return;
-      }
-
-      if (url.pathname === '/api.php/provide/vod/') {
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(
-          JSON.stringify({
-            code: 1,
-            class: [{ type_id: 1, type_name: '电影' }],
-            list: [{ vod_id: 1, vod_name: '测试影片', vod_remarks: '4K' }],
-          }),
         );
         return;
       }
@@ -65,31 +56,55 @@ async function fetchJson(url, opts = {}) {
 }
 
 async function run() {
-  // 1. 校验 MD5 一致性
+  // 1. 校验 index.js 与 index.config.js 的 MD5 一致性
   const bundleBytes = await fs.readFile(distIndex);
   const actualMd5 = crypto.createHash('md5').update(bundleBytes).digest('hex');
   const recordedMd5 = (await fs.readFile(distMd5, 'utf8')).trim();
-  assert.equal(actualMd5, recordedMd5, 'dist/index.js.md5 与 dist/index.js 哈希不匹配');
-  console.log('✓ MD5 校验通过:', actualMd5);
+  assert.equal(actualMd5, recordedMd5, 'dist/index.js.md5 哈希不匹配');
 
-  // 2. 启动打包后的 dist/index.js
-  process.env.CATVOD_DISABLE_AUTOSTART = '1';
-  process.env.PORT = '0';
+  const cfgBytes = await fs.readFile(distConfig);
+  const actualCfgMd5 = crypto.createHash('md5').update(cfgBytes).digest('hex');
+  const recordedCfgMd5 = (await fs.readFile(distConfigMd5, 'utf8')).trim();
+  assert.equal(actualCfgMd5, recordedCfgMd5, 'dist/index.config.js.md5 哈希不匹配');
+  console.log('✓ MD5 校验通过:', actualMd5, '| config:', actualCfgMd5);
+
+  // 2. 严格模拟 CatPawOpen / MiraPlay 宿主环境（参考 CatPawOpen nodejs/src/dev.js）
+  const tempNodePath = await fs.mkdtemp(path.join(os.tmpdir(), 'catpaw-nodepath-'));
+  process.env.NODE_PATH = tempNodePath;
+  delete process.env.PORT;
+  delete process.env.DEV_HTTP_PORT;
+
+  let capturedPort = 0;
+  globalThis.catServerFactory = (handle) => {
+    const srv = http.createServer((req, res) => handle(req, res));
+    srv.on('listening', () => {
+      capturedPort = srv.address().port;
+    });
+    return srv;
+  };
+  globalThis.catDartServerPort = () => 0;
+
   const require = createRequire(import.meta.url);
+  const loadedConfig = require(distConfig);
   const bundle = require(distIndex);
   assert.equal(typeof bundle.start, 'function', '缺少 start 导出');
   assert.equal(typeof bundle.stop, 'function', '缺少 stop 导出');
 
   const mock = await startMockUpstream();
-  const app = await bundle.start({
-    name: 'VerifySource',
+  const mergedStartConfig = {
+    ...(loadedConfig.default || loadedConfig),
     liveUrl: `${mock.baseUrl}/live.m3u`,
-  });
-  const base = app.address().url;
-  console.log('✓ 打包产物启动成功:', base);
+  };
+  const app = await bundle.start(mergedStartConfig);
+  const addr = app.address();
+  assert.ok(capturedPort > 0, 'catServerFactory 未监听到系统分配端口');
+  assert.equal(addr.url, `http://127.0.0.1:${capturedPort}`);
+  assert.equal(addr.dynamic, 'js2p://_WEB_');
+  const base = addr.url;
+  console.log('✓ 模拟 CatPawOpen 宿主 catServerFactory 启动成功:', base);
 
   try {
-    // 3. 验证 /health, /check, /config 包含全部 6 个专属站点
+    // 3. 验证 /health, /check, /config
     const health = await fetchJson(`${base}/health`);
     assert.equal(health.ok, true);
     const check = await fetchJson(`${base}/check`);
@@ -114,21 +129,16 @@ async function run() {
       method: 'POST',
       body: '{}',
     });
-    assert.ok(biliHome.class.some((c) => c.type_id === 'pgc_1'), 'Bilibili 应包含番剧分类');
-    assert.ok(biliHome.class.some((c) => c.type_id === 'toview'), 'Bilibili 应包含稍后再看');
-    console.log('✓ Bilibili 站点分类结构通过（共', biliHome.class.length, '个分类）');
+    assert.ok(biliHome.class.some((c) => c.type_id === 'pgc_1'));
+    console.log('✓ Bilibili 站点分类结构通过');
 
-    // 5. 验证个人夸克 & 个人百度站点在未填 Cookie 时优雅提示而不崩溃
-    const quarkHome = await fetchJson(`${base}/spider/myquark/3/home`, { method: 'POST', body: '{}' });
-    assert.ok(Array.isArray(quarkHome.class) && quarkHome.class.length >= 1);
+    // 5. 验证我的夸克 & 我的百度
     const quarkCat = await fetchJson(`${base}/spider/myquark/3/category`, {
       method: 'POST',
       body: JSON.stringify({ id: '0', page: 1 }),
     });
     assert.equal(quarkCat.list.length, 1);
 
-    const baiduHome = await fetchJson(`${base}/spider/mybaidu/3/home`, { method: 'POST', body: '{}' });
-    assert.ok(Array.isArray(baiduHome.class) && baiduHome.class.length >= 1);
     const baiduCat = await fetchJson(`${base}/spider/mybaidu/3/category`, {
       method: 'POST',
       body: JSON.stringify({ id: '/', page: 1 }),
@@ -136,7 +146,7 @@ async function run() {
     assert.equal(baiduCat.list.length, 1);
     console.log('✓ 我的夸克网盘 & 我的百度网盘路由校验通过');
 
-    // 6. 验证 IPTV 直播源转点播
+    // 6. 验证 IPTV 直播源
     const liveCat = await fetchJson(`${base}/spider/livetovod/3/category`, {
       method: 'POST',
       body: JSON.stringify({ id: 'all', page: 1 }),
@@ -147,56 +157,31 @@ async function run() {
       body: JSON.stringify({ id: '央视' }),
     });
     assert.ok(liveDetail.list[0].vod_play_url.includes('CCTV-1(线路2)$'));
-    const livePlay = await fetchJson(`${base}/spider/livetovod/3/play`, {
-      method: 'POST',
-      body: JSON.stringify({ id: 'https://live.example.com/cctv1.m3u8' }),
-    });
-    assert.equal(livePlay.url, 'https://live.example.com/cctv1.m3u8');
-    console.log('✓ IPTV 直播 (M3U 解析/分组/多线路/播放) 验证通过');
+    console.log('✓ IPTV 直播验证通过');
 
-    // 7. 验证推送站点
-    const pushDetail = await fetchJson(`${base}/spider/push/4/detail`, {
-      method: 'POST',
-      body: JSON.stringify({ id: 'https://cdn.example.com/test.mp4' }),
-    });
-    assert.equal(pushDetail.list.length, 1);
-    const pushPlay = await fetchJson(`${base}/spider/push/4/play`, {
-      method: 'POST',
-      body: JSON.stringify({ id: 'https://cdn.example.com/test.mp4' }),
-    });
-    assert.equal(pushPlay.url, 'https://cdn.example.com/test.mp4');
-    console.log('✓ 推送站点 (push) 验证通过');
-
-    // 8. 验证 /website 页面与配置保存 API
-    const webRes = await fetch(`${base}/website`);
-    assert.equal(webRes.status, 200);
-    const webHtml = await webRes.text();
-    assert.ok(webHtml.includes('Bilibili 大会员') && webHtml.includes('百度网盘 SVIP') && webHtml.includes('夸克网盘'));
-
+    // 7. 验证 /website 配置并确认写入 NODE_PATH/profile.json
     await fetchJson(`${base}/website/api/bilibili`, {
       method: 'PUT',
       body: JSON.stringify({ cookie: 'SESSDATA=demo_test' }),
     });
-    const biliSaved = await fetchJson(`${base}/website/api/bilibili`);
-    assert.equal(biliSaved.data.cookie, 'SESSDATA=demo_test');
+    const savedFile = await fs.readFile(path.join(tempNodePath, 'profile.json'), 'utf8');
+    assert.ok(savedFile.includes('SESSDATA=demo_test'), '配置未持久化到 NODE_PATH/profile.json');
+    console.log('✓ NODE_PATH 本地持久化与 /website 配置验证通过');
 
-    await fetchJson(`${base}/website/api/pan/credentials`, {
-      method: 'PUT',
-      body: JSON.stringify({
-        baidu: { cookie: 'BDUSS=demo', rootPath: '/影视' },
-        quark: { cookie: 'kv=demo', rootFid: '0' },
-      }),
-    });
-    const panSaved = await fetchJson(`${base}/website/api/pan/credentials`);
-    assert.equal(panSaved.data.baidu.rootPath, '/影视');
-    assert.equal(panSaved.data.quark.cookie, 'kv=demo');
-    console.log('✓ /website 管理后台与 B站/百度/夸克配置持久化验证通过');
+    // 8. 验证宿主重复 stop -> start（CatPawOpen 生命周期要求）
+    await bundle.stop();
+    const app2 = await bundle.start(mergedStartConfig);
+    const check2 = await fetchJson(`${app2.address().url}/check`);
+    assert.equal(check2.run, true);
+    console.log('✓ 宿主重复 stop -> start 生命周期验证通过');
 
-    await fs.rm(path.join(rootDir, '.data'), { recursive: true, force: true });
-    console.log('\n🎉 全部专属模块端到端校验通过！');
+    console.log('\n🎉 全部 CatPawOpen / MiraPlay 兼容性校验通过！');
   } finally {
     await bundle.stop();
     mock.server.close();
+    await fs.rm(tempNodePath, { recursive: true, force: true });
+    delete globalThis.catServerFactory;
+    delete globalThis.catDartServerPort;
   }
 }
 

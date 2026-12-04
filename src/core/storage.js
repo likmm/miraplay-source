@@ -9,7 +9,8 @@ import path from 'node:path';
  */
 export class ProfileStore {
   constructor({ dataRoot, onChange } = {}) {
-    this.dataRoot = dataRoot || path.join(process.cwd(), '.data');
+    // 遵循 CatPawOpen 官方约定：在 App 内优先使用 process.env.NODE_PATH 作为可写数据目录
+    this.dataRoot = dataRoot || process.env.NODE_PATH || path.join(process.cwd(), '.data');
     this.filePath = path.join(this.dataRoot, 'profile.json');
     this.onChange = typeof onChange === 'function' ? onChange : null;
     this.state = {

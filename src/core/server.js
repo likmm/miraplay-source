@@ -103,7 +103,10 @@ async function mountDynamicCmsRoutes(server) {
  * 内置：Bilibili 大会员 + 我的夸克网盘 + 我的百度网盘 + 网盘片单 + IPTV 直播 + 推送
  */
 export async function createServer(options = {}) {
-  const mergedConfig = deepMerge(defaultConfig, options.config || {});
+  const rawConfig = options.config?.default && isPlainObject(options.config.default)
+    ? options.config.default
+    : options.config;
+  const mergedConfig = deepMerge(defaultConfig, rawConfig || {});
   const messageToDart = options.messageToDart || (async () => null);
 
   const fastifyOpts = {
@@ -117,6 +120,11 @@ export async function createServer(options = {}) {
   }
 
   const server = Fastify(fastifyOpts);
+  server.stop = false;
+  server.addHook('onError', async (_request, _reply, error) => {
+    if (!error.statusCode) error.statusCode = 500;
+    return error;
+  });
 
   const db = new ProfileStore({
     dataRoot: options.dataRoot,

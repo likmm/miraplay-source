@@ -13,7 +13,13 @@ function extractCookieValue(cookieStr, key) {
 }
 
 function mergeSetCookies(baseCookie, headers) {
-  const rawSetCookie = headers?.getSetCookie ? headers.getSetCookie() : [];
+  let rawSetCookie = [];
+  if (typeof headers?.getSetCookie === 'function') {
+    rawSetCookie = headers.getSetCookie();
+  } else if (typeof headers?.get === 'function') {
+    const single = headers.get('set-cookie');
+    if (single) rawSetCookie = single.split(/,(?=[^;]+=)/);
+  }
   if (!rawSetCookie || rawSetCookie.length === 0) return baseCookie;
   const map = new Map();
   for (const part of String(baseCookie || '').split(';')) {
