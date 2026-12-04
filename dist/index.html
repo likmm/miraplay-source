@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MiraPlay 个人订阅源</title>
+<style>
+  body { margin:0; font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; background:#0f1419; color:#e8eef5; display:grid; place-items:center; min-height:100vh; padding:20px; }
+  .card { max-width:560px; width:100%; background:#182028; border:1px solid rgba(255,255,255,.1); border-radius:14px; padding:24px; }
+  h1 { margin:0 0 8px; font-size:20px; }
+  p { color:#8fa1b3; margin:6px 0 14px; }
+  .box { background:#0b1015; border:1px solid rgba(255,255,255,.1); border-radius:10px; padding:12px; font-family:ui-monospace,monospace; word-break:break-all; color:#4ade80; }
+  .meta { margin-top:14px; font-size:12px; color:#8fa1b3; }
+  button { margin-top:14px; background:#4ade80; color:#082010; border:none; border-radius:8px; padding:9px 16px; font-weight:600; cursor:pointer; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>MiraPlay 个人订阅源已就绪</h1>
+    <p>复制下方订阅地址，在 MiraPlay 中添加为订阅源即可使用：</p>
+    <div class="box" id="sub-url"></div>
+    <button onclick="copyUrl()">复制订阅链接</button>
+    <div class="meta">
+      <div>MD5: <code>2691a14764355cdd9675a22d9369c83e</code></div>
+      <div>包体积: 654.25 KB</div>
+      <div>构建时间: 2026-12-04T05:43:06.458Z</div>
+    </div>
+  </div>
+  <script>
+    const base = location.href.replace(/index\.html$/, '').replace(/\/+$/, '');
+    const subUrl = base + '/index.js.md5';
+    document.getElementById('sub-url').textContent = subUrl;
+    function copyUrl() {
+      navigator.clipboard.writeText(subUrl).then(() => alert('已复制订阅链接：' + subUrl));
+    }
+  </script>
+</body>
+</html>

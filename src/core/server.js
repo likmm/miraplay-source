@@ -1,0 +1,271 @@
+import Fastify from 'fastify';
+import { defaultConfig } from '../config/default.js';
+import { ProfileStore, STORE_KEYS } from './storage.js';
+import { CmsManager } from '../spiders/cms.js';
+import { createLiveToVodSpider } from '../spiders/livetovod.js';
+import { PanManager } from '../spiders/pan/manager.js';
+import { createMyBaiduSpider } from '../spiders/mybaidu.js';
+import { createMyQuarkSpider } from '../spiders/myquark.js';
+import { createPanListSpider } from '../spiders/panlist.js';
+import { createBilibiliSpider } from '../spiders/bilibili.js';
+import { createPushSpider } from '../spiders/push.js';
+import { registerWebsiteRoutes } from '../web/routes.js';
+
+const PROFILE_NAMESPACE = 'my_mira_source_profile_v1';
+
+function isPlainObject(v) {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+function deepMerge(base, override) {
+  if (!isPlainObject(override)) return structuredClone(base);
+  const out = structuredClone(base);
+  for (const [k, v] of Object.entries(override)) {
+    out[k] = isPlainObject(v) && isPlainObject(out[k]) ? deepMerge(out[k], v) : v;
+  }
+  return out;
+}
+
+function siteKeyOf(meta) {
+  return `nodejs_${meta.key}`;
+}
+
+function formatSiteConfig(meta, override = {}) {
+  const apiPath = `/spider/${meta.key}/${meta.type}`;
+  return {
+    key: siteKeyOf(meta),
+    name: override.name ?? meta.name,
+    type: meta.type,
+    api: apiPath,
+    searchable: override.searchable ?? meta.searchable ?? 1,
+    quickSearch: override.quickSearch ?? meta.quickSearch ?? 1,
+    filterable: override.filterable ?? meta.filterable ?? 0,
+    enable: override.enable !== undefined ? override.enable : meta.enable !== false,
+  };
+}
+
+function pushSiteToBucket(config, site) {
+  const cleanSite = { ...site };
+  delete cleanSite.enable;
+  const type = Number(cleanSite.type || 3);
+  if (type < 10) config.video.sites.push(cleanSite);
+  else if (type < 20) config.read.sites.push(cleanSite);
+  else if (type < 30) config.comic.sites.push(cleanSite);
+  else if (type < 40) config.music.sites.push(cleanSite);
+  else if (type < 50) config.pan.sites.push(cleanSite);
+}
+
+async function mountStaticSpider(server, spider) {
+  const prefixes = [`/spider/${spider.meta.key}/${spider.meta.type}`, `/spider/${spider.meta.key}`];
+  for (const prefix of prefixes) {
+    await server.register(
+      async (instance) => {
+        instance.post('/init', spider.init ? spider.init.bind(spider) : async () => ({}));
+        if (spider.support) instance.post('/support', spider.support.bind(spider));
+        if (spider.home) instance.post('/home', spider.home.bind(spider));
+        if (spider.homeVod) instance.post('/homeVod', spider.homeVod.bind(spider));
+        if (spider.homeVideo) instance.post('/homeVideo', spider.homeVideo.bind(spider));
+        if (spider.category) instance.post('/category', spider.category.bind(spider));
+        if (spider.detail) instance.post('/detail', spider.detail.bind(spider));
+        if (spider.play) instance.post('/play', spider.play.bind(spider));
+        if (spider.search) instance.post('/search', spider.search.bind(spider));
+        if (spider.proxy) {
+          instance.get('/proxy/:provider/:sessionId', spider.proxy.bind(spider));
+          instance.get('/proxy/*', spider.proxy.bind(spider));
+        }
+      },
+      { prefix },
+    );
+  }
+}
+
+async function mountDynamicCmsRoutes(server) {
+  const handleCmsAction = async (req, reply) => {
+    const rawKey = String(req.params.siteKey || '');
+    const action = String(req.params.action || '');
+    const spider = await server.cmsManager.getSpider(rawKey);
+    if (!spider) {
+      return reply.code(404).send({ error: `CMS site not found: ${rawKey}` });
+    }
+    const handler = spider[action];
+    if (typeof handler !== 'function') {
+      return reply.code(404).send({ error: `Unsupported action: ${action}` });
+    }
+    return handler.call(spider, req, reply);
+  };
+
+  server.post('/spider/cms_:siteKey/3/:action', handleCmsAction);
+  server.post('/spider/cms_:siteKey/:action', handleCmsAction);
+}
+
+/**
+ * 创建专属 MiraPlay / CatPawOpen 服务端
+ * 内置：Bilibili 大会员 + 我的夸克网盘 + 我的百度网盘 + 网盘片单 + IPTV 直播 + 推送
+ */
+export async function createServer(options = {}) {
+  const mergedConfig = deepMerge(defaultConfig, options.config || {});
+  const messageToDart = options.messageToDart || (async () => null);
+
+  const fastifyOpts = {
+    logger: options.logger ?? process.env.NODE_ENV !== 'production',
+    bodyLimit: 20 * 1024 * 1024,
+    forceCloseConnections: true,
+    maxParamLength: 10240,
+  };
+  if (options.serverFactory) {
+    fastifyOpts.serverFactory = options.serverFactory;
+  }
+
+  const server = Fastify(fastifyOpts);
+
+  const db = new ProfileStore({
+    dataRoot: options.dataRoot,
+    onChange: async (snapshot) => {
+      await messageToDart({
+        action: 'saveProfile',
+        opt: { [PROFILE_NAMESPACE]: snapshot },
+      });
+    },
+  });
+  await db.load();
+
+  try {
+    const remoteProfile = await messageToDart({ action: 'queryProfile' });
+    const remoteState =
+      remoteProfile?.data?.[PROFILE_NAMESPACE] || remoteProfile?.[PROFILE_NAMESPACE];
+    if (
+      remoteState &&
+      typeof remoteState === 'object' &&
+      Number(remoteState.updatedAt || 0) > Number(db.all().updatedAt || 0)
+    ) {
+      await db.replace(remoteState, { notify: false, touch: false });
+    }
+  } catch {
+    // 非客户端环境忽略
+  }
+
+  const cmsManager = new CmsManager(db);
+  const panManager = new PanManager({
+    db,
+    defaultPanConfig: mergedConfig.pan,
+  });
+
+  const biliSpider = createBilibiliSpider({
+    db,
+    defaultCookie: mergedConfig.bilibili?.cookie || '',
+  });
+  const myQuarkSpider = createMyQuarkSpider({ panManager });
+  const myBaiduSpider = createMyBaiduSpider({ panManager });
+  const panListSpider = createPanListSpider({ db, panManager });
+  const liveSpider = createLiveToVodSpider({
+    db,
+    defaultLiveUrl: mergedConfig.liveUrl,
+  });
+  // 将默认直播站显示名调整为更直观的「IPTV 直播」
+  liveSpider.meta.name = 'IPTV 直播';
+
+  const pushSpider = createPushSpider({ panManager, biliSpider });
+
+  // 按最常用的顺序排列首页站点
+  const builtinSpiders = [
+    biliSpider,
+    myQuarkSpider,
+    myBaiduSpider,
+    panListSpider,
+    liveSpider,
+    pushSpider,
+  ];
+
+  server.decorate('config', mergedConfig);
+  server.decorate('db', db);
+  server.decorate('messageToDart', messageToDart);
+  server.decorate('cmsManager', cmsManager);
+  server.decorate('panManager', panManager);
+  server.decorate('biliSpider', biliSpider);
+  server.decorate('liveSpider', liveSpider);
+  server.decorate('panListSpider', panListSpider);
+  server.decorate('pushSpider', pushSpider);
+  server.decorate('builtinSpiders', builtinSpiders);
+
+  server.decorate('getSiteEntries', async ({ includeDisabled = false } = {}) => {
+    const cmsList = await cmsManager.getAllSpiders();
+    const allMetas = [
+      ...builtinSpiders.map((s) => ({
+        ...s.meta,
+        enable: true,
+      })),
+      ...cmsList.map(({ config, spider }) => ({
+        ...spider.meta,
+        enable: config.enable !== false,
+      })),
+    ];
+
+    const savedOrder = await db.get(STORE_KEYS.SITES_ORDER, []);
+    const savedMap = new Map(
+      (Array.isArray(savedOrder) ? savedOrder : [])
+        .filter((x) => x && x.key)
+        .map((x) => [x.key, x]),
+    );
+
+    const ordered = [];
+    const used = new Set();
+
+    for (const item of Array.isArray(savedOrder) ? savedOrder : []) {
+      const meta = allMetas.find((m) => siteKeyOf(m) === item.key);
+      if (!meta) continue;
+      used.add(item.key);
+      const entry = formatSiteConfig(meta, { enable: item.enable });
+      if (includeDisabled || entry.enable !== false) {
+        ordered.push(entry);
+      }
+    }
+
+    for (const meta of allMetas) {
+      const fullKey = siteKeyOf(meta);
+      if (used.has(fullKey)) continue;
+      const saved = savedMap.get(fullKey);
+      const entry = formatSiteConfig(meta, saved ? { enable: saved.enable } : {});
+      if (includeDisabled || entry.enable !== false) {
+        ordered.push(entry);
+      }
+    }
+
+    return ordered;
+  });
+
+  server.get('/health', async () => ({
+    ok: true,
+    name: mergedConfig.name,
+  }));
+
+  server.get('/check', async () => ({
+    run: !server.stop,
+  }));
+
+  const buildConfigResponse = async (includeDisabled) => {
+    const entries = await server.getSiteEntries({ includeDisabled });
+    const payload = {
+      video: { sites: [] },
+      read: { sites: [] },
+      comic: { sites: [] },
+      music: { sites: [] },
+      pan: { sites: [] },
+      color: mergedConfig.color || [],
+    };
+    for (const site of entries) {
+      pushSiteToBucket(payload, site);
+    }
+    return payload;
+  };
+
+  server.get('/config', async () => buildConfigResponse(false));
+  server.get('/full-config', async () => buildConfigResponse(true));
+
+  for (const spider of builtinSpiders) {
+    await mountStaticSpider(server, spider);
+  }
+  await mountDynamicCmsRoutes(server);
+  await registerWebsiteRoutes(server);
+
+  return server;
+}

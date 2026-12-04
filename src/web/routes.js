@@ -1,0 +1,189 @@
+import { CmsSpider } from '../spiders/cms.js';
+import { STORE_KEYS } from '../core/storage.js';
+import { renderPanelHtml } from './panel-html.js';
+
+function ok(data = null, msg = 'ok') {
+  return { code: 0, msg, data };
+}
+
+function fail(msg = 'error') {
+  return { code: 1, msg, data: null };
+}
+
+/**
+ * 注册 /website 可视化管理后台与 API
+ */
+export async function registerWebsiteRoutes(server) {
+  server.get('/website', async (_req, reply) => {
+    reply.type('text/html; charset=utf-8');
+    return renderPanelHtml(server.config.name);
+  });
+
+  server.get('/website/api/status', async () => {
+    const allSites = await server.getSiteEntries({ includeDisabled: true });
+    const enabledSites = allSites.filter((s) => s.enable !== false);
+    const liveStatus = await server.liveSpider.getStatus(false);
+    const panShares = await server.panListSpider.listShares();
+    const panCreds = await server.panManager.getCredentials();
+    const biliCookie = await server.db.get(
+      STORE_KEYS.BILIBILI_COOKIE,
+      server.config.bilibili?.cookie || '',
+    );
+
+    return ok({
+      name: server.config.name,
+      totalSites: allSites.length,
+      enabledSites: enabledSites.length,
+      live: liveStatus,
+      panShareCount: panShares.length,
+      configured: {
+        bilibili: Boolean(String(biliCookie || '').trim()),
+        baidu: Boolean(String(panCreds?.baidu?.cookie || '').trim()),
+        quark: Boolean(String(panCreds?.quark?.cookie || '').trim()),
+      },
+    });
+  });
+
+  // 站点开关与排序
+  server.get('/website/api/sites', async () => {
+    return ok(await server.getSiteEntries({ includeDisabled: true }));
+  });
+
+  server.put('/website/api/sites', async (req) => {
+    const list = Array.isArray(req.body?.list) ? req.body.list : [];
+    const simplified = list
+      .filter((item) => item && item.key)
+      .map((item) => ({
+        key: String(item.key),
+        enable: item.enable !== false,
+      }));
+    await server.db.set(STORE_KEYS.SITES_ORDER, simplified);
+    return ok(await server.getSiteEntries({ includeDisabled: true }), '站源设置已保存');
+  });
+
+  server.delete('/website/api/sites', async () => {
+    await server.db.delete(STORE_KEYS.SITES_ORDER);
+    return ok(await server.getSiteEntries({ includeDisabled: true }), '站源设置已重置');
+  });
+
+  // Bilibili Cookie 读取/保存/验证
+  server.get('/website/api/bilibili', async () => {
+    const cookie = await server.db.get(
+      STORE_KEYS.BILIBILI_COOKIE,
+      server.config.bilibili?.cookie || '',
+    );
+    return ok({ cookie: String(cookie || '') });
+  });
+
+  server.put('/website/api/bilibili', async (req) => {
+    const cookie = String(req.body?.cookie || '').trim();
+    await server.db.set(STORE_KEYS.BILIBILI_COOKIE, cookie);
+    return ok({ cookie }, 'Bilibili Cookie 已保存');
+  });
+
+  server.post('/website/api/check/bilibili', async () => {
+    try {
+      return ok(await server.biliSpider.checkStatus(), 'Bilibili 账号验证成功');
+    } catch (err) {
+      return fail(err?.message || 'Bilibili 账号验证失败');
+    }
+  });
+
+  // 百度 & 夸克网盘凭证读取/保存/验证
+  server.get('/website/api/pan/credentials', async () => {
+    return ok(await server.panManager.getCredentials());
+  });
+
+  server.put('/website/api/pan/credentials', async (req) => {
+    const saved = await server.panManager.saveCredentials(req.body || {});
+    return ok(saved, '网盘凭证已保存');
+  });
+
+  server.post('/website/api/check/baidu', async () => {
+    try {
+      return ok(await server.panManager.baidu.checkStatus(), '百度网盘验证成功');
+    } catch (err) {
+      return fail(err?.message || '百度网盘验证失败');
+    }
+  });
+
+  server.post('/website/api/check/quark', async () => {
+    try {
+      return ok(await server.panManager.quark.checkStatus(), '夸克网盘验证成功');
+    } catch (err) {
+      return fail(err?.message || '夸克网盘验证失败');
+    }
+  });
+
+  // 个人网盘分享片单
+  server.get('/website/api/pan/shares', async () => {
+    return ok(await server.panListSpider.listShares());
+  });
+
+  server.put('/website/api/pan/shares', async (req) => {
+    const list = Array.isArray(req.body?.list) ? req.body.list : [];
+    await server.db.set(STORE_KEYS.PAN_SHARES, list);
+    return ok(await server.panListSpider.listShares(), '网盘片单已保存');
+  });
+
+  // IPTV 直播源设置
+  server.get('/website/api/livetovod/url', async () => {
+    const val = await server.db.get(STORE_KEYS.LIVE_URL, server.config.liveUrl || '');
+    return ok(String(val || ''));
+  });
+
+  server.put('/website/api/livetovod/url', async (req) => {
+    const value = String(req.body?.url ?? req.body?.value ?? '').trim();
+    await server.db.set(STORE_KEYS.LIVE_URL, value);
+    const status = await server.liveSpider.getStatus(true);
+    return ok(status, 'IPTV 直播源已保存');
+  });
+
+  server.post('/website/api/livetovod/reload', async () => {
+    const status = await server.liveSpider.getStatus(true);
+    return ok(status, 'IPTV 直播源已刷新');
+  });
+
+  // 可选采集站管理
+  server.get('/website/api/cms', async () => {
+    return ok(await server.cmsManager.listConfigs());
+  });
+
+  server.put('/website/api/cms', async (req) => {
+    const list = Array.isArray(req.body?.list) ? req.body.list : [];
+    const saved = await server.cmsManager.saveConfigs(list);
+    return ok(saved, '采集站配置已保存');
+  });
+
+  server.delete('/website/api/cms', async () => {
+    const list = await server.cmsManager.resetConfigs();
+    return ok(list, '采集站已清空/恢复默认');
+  });
+
+  server.post('/website/api/cms/test', async (req) => {
+    const api = String(req.body?.api || '').trim();
+    if (!api) return fail('请提供采集 API 地址');
+    const started = Date.now();
+    try {
+      const spider = new CmsSpider({ key: 'test', name: '测试站点', api });
+      const res = await spider.home();
+      return ok({
+        classCount: Array.isArray(res?.class) ? res.class.length : 0,
+        sampleClasses: (res?.class || []).slice(0, 6).map((c) => c.type_name),
+        ms: Date.now() - started,
+      });
+    } catch (err) {
+      return fail(err?.message || '采集接口测试失败');
+    }
+  });
+
+  // 整份配置导出/导入
+  server.get('/website/api/profile', async () => {
+    return ok(server.db.all());
+  });
+
+  server.put('/website/api/profile', async (req) => {
+    await server.db.replace(req.body || {});
+    return ok(server.db.all(), '配置已导入');
+  });
+}
