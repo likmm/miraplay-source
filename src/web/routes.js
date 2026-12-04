@@ -1,4 +1,6 @@
+import QRCode from 'qrcode';
 import { CmsSpider } from '../spiders/cms.js';
+import { getLanWebsiteUrl } from '../spiders/baseset.js';
 import { STORE_KEYS } from '../core/storage.js';
 import { renderPanelHtml } from './panel-html.js';
 
@@ -17,6 +19,37 @@ export async function registerWebsiteRoutes(server) {
   server.get('/website', async (_req, reply) => {
     reply.type('text/html; charset=utf-8');
     return renderPanelHtml(server.config.name);
+  });
+
+  // 为「配置|中心」生成标准 PNG 二维码（手机扫码直达局域网 /website）
+  server.get('/website/api/config/qr', async (req, reply) => {
+    const targetUrl = String(req.query?.url || getLanWebsiteUrl(req));
+    const pngBuffer = await QRCode.toBuffer(targetUrl, {
+      type: 'png',
+      width: 360,
+      margin: 2,
+      color: { dark: '#111827', light: '#ffffff' },
+    });
+    reply.type('image/png');
+    return pngBuffer;
+  });
+
+  // 网盘搜索站域名配置（支持在后台随时替换失效域名）
+  server.get('/website/api/search-sites', async () => {
+    const saved = await server.db.get(STORE_KEYS.SEARCH_SITES, {});
+    return ok({
+      pansouUrl: saved?.pansouUrl || server.config.searchSites?.pansouUrl || 'http://47.242.197.251:8085',
+      labiUrl: saved?.labiUrl || server.config.searchSites?.labiUrl || 'https://www.mmpanpan.site',
+    });
+  });
+
+  server.put('/website/api/search-sites', async (req) => {
+    const next = {
+      pansouUrl: String(req.body?.pansouUrl || '').trim().replace(/\/+$/, ''),
+      labiUrl: String(req.body?.labiUrl || '').trim().replace(/\/+$/, ''),
+    };
+    await server.db.set(STORE_KEYS.SEARCH_SITES, next);
+    return ok(next, '搜索站域名已保存');
   });
 
   server.get('/website/api/status', async () => {

@@ -92,4 +92,5 @@ export const STORE_KEYS = {
   PAN_CREDENTIALS: '/config/pan/credentials',
   PAN_SHARES: '/config/pan/shares',
   BILIBILI_COOKIE: '/config/bilibili/cookie',
+  SEARCH_SITES: '/config/search/sites',
 };

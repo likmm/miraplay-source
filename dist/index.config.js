@@ -30,6 +30,11 @@ var defaultConfig = {
   // 默认 IPTV 直播源地址（支持 M3U / M3U8 / TXT，多条地址可换行分隔）
   // 也可在运行后通过 /website 页面随时修改
   liveUrl: "",
+  // 全网网盘资源搜索站默认域名（均可在 /website 面板随时替换更新）
+  searchSites: {
+    pansouUrl: "http://47.242.197.251:8085",
+    labiUrl: "https://www.mmpanpan.site"
+  },
   // 账号凭证默认留空，强烈建议上线后在 /website 页面填写，避免 Cookie 泄露到公开仓库
   bilibili: {
     cookie: ""

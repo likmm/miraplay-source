@@ -113,6 +113,10 @@ async function run() {
     const config = await fetchJson(`${base}/config`);
     const keys = config.video.sites.map((s) => s.key);
     for (const requiredKey of [
+      'nodejs_douban',
+      'nodejs_baseset',
+      'nodejs_pansou',
+      'nodejs_labi4k',
       'nodejs_bilibili',
       'nodejs_myquark',
       'nodejs_mybaidu',
@@ -122,7 +126,21 @@ async function run() {
     ]) {
       assert.ok(keys.includes(requiredKey), `缺少内置站点: ${requiredKey}`);
     }
-    console.log('✓ /config 专属站点列表完整:', keys.join(', '));
+    console.log('✓ /config 完整站点列表:', keys.join(', '));
+
+    // 3.5 验证「配置|中心」(baseset) 首页、二维码 PNG 和 detail
+    const baseHome = await fetchJson(`${base}/spider/baseset/3/home`, { method: 'POST', body: '{}' });
+    assert.equal(baseHome.list.length, 1);
+    assert.ok(baseHome.list[0].vod_pic.includes('/website/api/config/qr'));
+    const qrRes = await fetch(baseHome.list[0].vod_pic);
+    assert.equal(qrRes.status, 200);
+    assert.ok((qrRes.headers.get('content-type') || '').includes('image/png'));
+    const baseDet = await fetchJson(`${base}/spider/baseset/3/detail`, {
+      method: 'POST',
+      body: JSON.stringify({ id: 'config-center' }),
+    });
+    assert.equal(baseDet.list.length, 1);
+    console.log('✓ 配置中心入口 (baseset + PNG 二维码) 验证通过');
 
     // 4. 验证 Bilibili 站点分类
     const biliHome = await fetchJson(`${base}/spider/bilibili/3/home`, {

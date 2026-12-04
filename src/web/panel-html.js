@@ -184,6 +184,17 @@ export function renderPanelHtml(sourceName = 'MyMiraSource') {
   <!-- 站点开关与排序 -->
   <section id="tab-sites" class="panel">
     <div class="card">
+      <h2>全网网盘搜索站域名维护</h2>
+      <p class="tip">如某搜索站日后更换域名，直接在此替换为新地址保存即可恢复，无需重新打包。</p>
+      <div class="grid">
+        <div><label>盘搜（夸克/百度全网搜）域名</label><input id="ss-pansou" placeholder="http://47.242.197.251:8085"></div>
+        <div><label>蜡笔 4K 影视站域名</label><input id="ss-labi" placeholder="https://www.mmpanpan.site"></div>
+      </div>
+      <div class="row">
+        <button class="btn" onclick="saveSearchSites()">保存搜索站域名</button>
+      </div>
+    </div>
+    <div class="card">
       <h2>站点开关与首页排序</h2>
       <p class="tip">调整各个站点在 MiraPlay 中的展示顺序或关闭不需要的站点。</p>
       <div id="site-list"></div>
@@ -268,7 +279,7 @@ document.querySelectorAll('.tab').forEach((btn) => {
 
 async function loadAll() {
   try {
-    const [st, biliRes, panRes, liveRes, sharesRes, sitesRes, cmsRes] = await Promise.all([
+    const [st, biliRes, panRes, liveRes, sharesRes, sitesRes, cmsRes, ssRes] = await Promise.all([
       api('/website/api/status'),
       api('/website/api/bilibili'),
       api('/website/api/pan/credentials'),
@@ -276,7 +287,11 @@ async function loadAll() {
       api('/website/api/pan/shares'),
       api('/website/api/sites'),
       api('/website/api/cms'),
+      api('/website/api/search-sites'),
     ]);
+
+    document.getElementById('ss-pansou').value = ssRes.data?.pansouUrl || '';
+    document.getElementById('ss-labi').value = ssRes.data?.labiUrl || '';
 
     document.getElementById('st-bili').textContent = st.data.configured.bilibili ? '已配置' : '未配置';
     document.getElementById('st-baidu').textContent = st.data.configured.baidu ? '已配置' : '未配置';
@@ -459,6 +474,19 @@ function moveSite(idx, dir) {
   state.sites[idx] = state.sites[next];
   state.sites[next] = tmp;
   renderSites();
+}
+
+async function saveSearchSites() {
+  try {
+    await api('/website/api/search-sites', {
+      method: 'PUT',
+      body: JSON.stringify({
+        pansouUrl: document.getElementById('ss-pansou').value.trim(),
+        labiUrl: document.getElementById('ss-labi').value.trim(),
+      }),
+    });
+    toast('搜索站域名已保存并立即生效');
+  } catch (e) { toast(e.message, true); }
 }
 
 async function saveSiteOrder() {

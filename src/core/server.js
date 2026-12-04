@@ -2,6 +2,10 @@ import Fastify from 'fastify';
 import { defaultConfig } from '../config/default.js';
 import { ProfileStore, STORE_KEYS } from './storage.js';
 import { CmsManager } from '../spiders/cms.js';
+import { createDoubanSpider } from '../spiders/douban.js';
+import { createBaseSetSpider } from '../spiders/baseset.js';
+import { createPanSouSpider } from '../spiders/pansou.js';
+import { createLabi4kSpider } from '../spiders/labi4k.js';
 import { createLiveToVodSpider } from '../spiders/livetovod.js';
 import { PanManager } from '../spiders/pan/manager.js';
 import { createMyBaiduSpider } from '../spiders/mybaidu.js';
@@ -32,7 +36,7 @@ function siteKeyOf(meta) {
 
 function formatSiteConfig(meta, override = {}) {
   const apiPath = `/spider/${meta.key}/${meta.type}`;
-  return {
+  const item = {
     key: siteKeyOf(meta),
     name: override.name ?? meta.name,
     type: meta.type,
@@ -42,6 +46,10 @@ function formatSiteConfig(meta, override = {}) {
     filterable: override.filterable ?? meta.filterable ?? 0,
     enable: override.enable !== undefined ? override.enable : meta.enable !== false,
   };
+  if (meta.indexs !== undefined) {
+    item.indexs = meta.indexs;
+  }
+  return item;
 }
 
 function pushSiteToBucket(config, site) {
@@ -100,7 +108,6 @@ async function mountDynamicCmsRoutes(server) {
 
 /**
  * 创建专属 MiraPlay / CatPawOpen 服务端
- * 内置：Bilibili 大会员 + 我的夸克网盘 + 我的百度网盘 + 网盘片单 + IPTV 直播 + 推送
  */
 export async function createServer(options = {}) {
   const rawConfig = options.config?.default && isPlainObject(options.config.default)
@@ -158,6 +165,18 @@ export async function createServer(options = {}) {
     defaultPanConfig: mergedConfig.pan,
   });
 
+  const doubanSpider = createDoubanSpider();
+  const baseSetSpider = createBaseSetSpider({ messageToDart });
+  const panSouSpider = createPanSouSpider({
+    db,
+    panManager,
+    defaultBaseUrl: mergedConfig.searchSites?.pansouUrl,
+  });
+  const labi4kSpider = createLabi4kSpider({
+    db,
+    panManager,
+    defaultBaseUrl: mergedConfig.searchSites?.labiUrl,
+  });
   const biliSpider = createBilibiliSpider({
     db,
     defaultCookie: mergedConfig.bilibili?.cookie || '',
@@ -169,13 +188,16 @@ export async function createServer(options = {}) {
     db,
     defaultLiveUrl: mergedConfig.liveUrl,
   });
-  // 将默认直播站显示名调整为更直观的「IPTV 直播」
-  liveSpider.meta.name = 'IPTV 直播';
+  liveSpider.meta.name = 'IPTV|直播';
 
   const pushSpider = createPushSpider({ panManager, biliSpider });
 
-  // 按最常用的顺序排列首页站点
+  // 按使用频率排序：豆瓣推荐首页 -> 配置中心 -> 盘搜 -> 蜡笔4K -> B站 -> 个人网盘 -> 片单 -> IPTV -> 推送
   const builtinSpiders = [
+    doubanSpider,
+    baseSetSpider,
+    panSouSpider,
+    labi4kSpider,
     biliSpider,
     myQuarkSpider,
     myBaiduSpider,

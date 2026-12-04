@@ -79,10 +79,9 @@ export async function start(config = defaultConfig) {
     return addr;
   };
 
-  // 遵循 CatPawOpen 官方约定：
-  // App 内置运行一律监听 IPv4 127.0.0.1 且默认端口 0（系统自动分配可用端口）；
-  // 本地独立调试运行默认监听 9988。
-  const host = isEmbeddedApp ? '127.0.0.1' : (process.env.HOST || '127.0.0.1');
+  // App 内置运行监听 0.0.0.0:0（本机通过 127.0.0.1 访问，同时支持电视端局域网手机扫码打开 /website）；
+  // 本地独立调试默认监听 0.0.0.0:9988。
+  const host = process.env.HOST || '0.0.0.0';
   const rawPort = process.env.DEV_HTTP_PORT ?? process.env.PORT;
   const port = rawPort !== undefined && rawPort !== ''
     ? Number(rawPort)
