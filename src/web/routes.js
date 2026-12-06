@@ -78,6 +78,7 @@ export async function registerWebsiteRoutes(server) {
 
   server.get('/website/api/logs', async () => {
     return ok({
+      lastPanError: server.panManager.lastError || '',
       lastPanSouError: server.panSouClient.lastError || '',
       logs: server.recentLogs || [],
     });

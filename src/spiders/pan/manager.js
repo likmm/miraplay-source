@@ -29,6 +29,7 @@ export function decodePanPlayId(id) {
 
 /**
  * 网盘统一调度管理器（专注百度网盘 & 夸克网盘）
+ * 详情页为每个有效分享自动生成「原画」与「流畅」两条独立线路，播放失败可直接切换线路
  */
 export class PanManager {
   constructor({ db, defaultPanConfig = {} } = {}) {
@@ -37,6 +38,7 @@ export class PanManager {
     this.baidu = new BaiduDriver(async () => (await this.getCredentials()).baidu);
     this.quark = new QuarkDriver(async () => (await this.getCredentials()).quark);
     this.drivers = [this.baidu, this.quark];
+    this.lastError = '';
   }
 
   async getCredentials() {
@@ -91,15 +93,21 @@ export class PanManager {
         const res = await driver.listShareVideos(url, pwd);
         if (!resolvedTitle && res.title) resolvedTitle = res.title;
         if (res.videos.length > 0) {
-          const episodes = res.videos.map((v) =>
-            playEpisode(v.name, encodePanPlayId(v)),
+          const origEps = res.videos.map((v) =>
+            playEpisode(v.name, encodePanPlayId({ ...v, quality: 'original' })),
           );
-          sources.push(playSource(res.label, episodes));
+          const transEps = res.videos.map((v) =>
+            playEpisode(v.name, encodePanPlayId({ ...v, quality: 'transcode' })),
+          );
+          sources.push(playSource(`${res.label}·原画`, origEps));
+          sources.push(playSource(`${res.label}·流畅`, transEps));
         } else {
-          errors.push(`${res.label}未在分享目录中找到视频文件`);
+          errors.push(`${res.label}未在分享目录中找到可播放视频`);
         }
       } catch (err) {
-        errors.push(`${driver.label}: ${err?.message || String(err)}`);
+        const msg = err?.message || String(err);
+        this.lastError = `[detail:${driver.provider}] ${msg}`;
+        errors.push(`${driver.label}: ${msg}`);
       }
     }
 
@@ -110,7 +118,7 @@ export class PanManager {
     const { sources, errors, title } = await this.buildShareSources(shares);
     const contentParts = [];
     if (desc) contentParts.push(desc);
-    if (errors.length > 0) contentParts.push(`提示：${errors.join('；')}`);
+    if (errors.length > 0) contentParts.push(`解析提示：${errors.join('；')}`);
 
     return detailResult([
       vodDetail({
@@ -133,12 +141,18 @@ export class PanManager {
       return playResult({ parse: 0, url: '' });
     }
 
-    const res = await driver.resolvePlay(payload);
-    return playResult({
-      parse: 0,
-      url: res.url,
-      header: res.header,
-      format: res.format,
-    });
+    try {
+      const res = await driver.resolvePlay(payload);
+      this.lastError = '';
+      return playResult({
+        parse: 0,
+        url: res.url,
+        header: res.header,
+        format: res.format,
+      });
+    } catch (err) {
+      this.lastError = `[play:${payload.provider}] ${err?.message || err}`;
+      throw err;
+    }
   }
 }

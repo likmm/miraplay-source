@@ -12,10 +12,12 @@ import { STORE_KEYS } from '../core/storage.js';
 const DEFAULT_PANSOU_URL = 'http://10.10.10.80:8080';
 const PANSOU_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const DOUBAN_UA =
+  'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148';
 const PAGE_SIZE = 30;
 const CACHE_TTL_MS = 3 * 60 * 1000;
+const POSTER_TTL_MS = 30 * 60 * 1000;
 
-// 纯字母 key（无下划线，避免客户端按 "_" 拆分 nodejs_<key> 时异常）+ 标准 JPG 封面图（避免 iOS 不兼容 .ico）
 const PROVIDER_META = {
   quark: {
     key: 'pansouquark',
@@ -39,7 +41,6 @@ const HOME_CATEGORIES = [
   { type_id: '纪录片 4K', type_name: '4K 纪录片' },
 ];
 
-// 短编码 vod_id：仅编码链接与提取码，避免超长中文 Base64 导致部分客户端截断或拒绝
 function encodeShortId(url, pwd = '') {
   const raw = pwd ? `${url}|${pwd}` : url;
   return `ps:${Buffer.from(raw, 'utf8').toString('base64url')}`;
@@ -113,10 +114,33 @@ function extractSearchKeyword(req) {
   ).trim();
 }
 
+function getLocalOrigin(req) {
+  const port = req?.server?.server?.address?.()?.port || req?.server?.address?.()?.port;
+  if (port) return `http://127.0.0.1:${port}`;
+  const host = req?.headers?.host;
+  return host ? `http://${host}` : '';
+}
+
+function pickPosterForTitle(title, suggestions = []) {
+  if (!Array.isArray(suggestions) || suggestions.length === 0) return '';
+  const clean = String(title || '').toLowerCase();
+  // 优先匹配标题包含豆瓣条目名且年份吻合的海报
+  for (const s of suggestions) {
+    if (s.title && clean.includes(s.title.toLowerCase()) && s.year && clean.includes(s.year)) {
+      return s.img;
+    }
+  }
+  for (const s of suggestions) {
+    if (s.title && clean.includes(s.title.toLowerCase())) {
+      return s.img;
+    }
+  }
+  return suggestions[0]?.img || '';
+}
+
 /**
  * 共享 PanSou 客户端：
- * - 「夸克|全网搜」与「百度|全网搜」并发搜索同一关键词时自动合并为 1 次后端请求
- * - 内置 3 分钟内存缓存、短 ID 标题映射与 /api/health 检测
+ * - 并发合并搜索请求 + 豆瓣高清海报自动匹配（走本地 /imageProxy 防盗链）
  */
 export class PanSouClient {
   constructor({ db, panManager, defaultBaseUrl = DEFAULT_PANSOU_URL } = {}) {
@@ -125,21 +149,22 @@ export class PanSouClient {
     this.defaultBaseUrl = defaultBaseUrl || DEFAULT_PANSOU_URL;
     this.cache = new Map();
     this.inFlight = new Map();
-    this.titleMap = new Map();
+    this.posterCache = new Map();
+    this.metaMap = new Map();
     this.lastError = '';
   }
 
-  rememberTitle(url, title) {
-    if (!url || !title) return;
-    this.titleMap.set(url, title);
-    if (this.titleMap.size > 1000) {
-      const oldest = this.titleMap.keys().next().value;
-      if (oldest) this.titleMap.delete(oldest);
+  rememberMeta(url, meta) {
+    if (!url || !meta) return;
+    this.metaMap.set(url, meta);
+    if (this.metaMap.size > 1000) {
+      const oldest = this.metaMap.keys().next().value;
+      if (oldest) this.metaMap.delete(oldest);
     }
   }
 
-  getRememberedTitle(url) {
-    return this.titleMap.get(url) || '';
+  getRememberedMeta(url) {
+    return this.metaMap.get(url) || null;
   }
 
   async getBaseUrl() {
@@ -148,6 +173,44 @@ export class PanSouClient {
       .trim()
       .replace(/\/+$/, '');
     return raw || DEFAULT_PANSOU_URL;
+  }
+
+  async lookupDoubanPosters(keyword) {
+    const kw = String(keyword || '').trim();
+    if (!kw || /^(?:4k|202\d)\s/i.test(kw)) return [];
+    const key = kw.toLowerCase();
+    const cached = this.posterCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) return cached.list;
+
+    try {
+      const res = await request(
+        `https://movie.douban.com/j/subject_suggest?q=${encodeURIComponent(kw)}`,
+        {
+          headers: {
+            Referer: 'https://movie.douban.com/',
+            'User-Agent': DOUBAN_UA,
+          },
+          timeout: 2500,
+          responseType: 'json',
+        },
+      );
+      const list = (Array.isArray(res.data) ? res.data : [])
+        .filter((x) => x && x.img)
+        .map((x) => ({
+          title: String(x.title || '').trim(),
+          year: String(x.year || '').trim(),
+          // 升级为更清晰的 m_ratio_poster 海报
+          img: String(x.img).replace('s_ratio_poster', 'm_ratio_poster'),
+        }));
+      this.posterCache.set(key, { list, expiresAt: Date.now() + POSTER_TTL_MS });
+      if (this.posterCache.size > 200) {
+        const oldest = this.posterCache.keys().next().value;
+        if (oldest) this.posterCache.delete(oldest);
+      }
+      return list;
+    } catch {
+      return [];
+    }
   }
 
   async checkHealth() {
@@ -169,7 +232,7 @@ export class PanSouClient {
     };
   }
 
-  async searchBoth(keyword) {
+  async searchBoth(keyword, localOrigin = '') {
     const kw = String(keyword || '').trim();
     if (!kw) return { quark: [], baidu: [] };
 
@@ -187,24 +250,35 @@ export class PanSouClient {
 
     const promise = (async () => {
       try {
-        const res = await request(`${base}/api/search`, {
-          method: 'POST',
-          headers: {
-            Referer: `${base}/`,
-            'User-Agent': PANSOU_UA,
-          },
-          body: {
-            kw,
-            res: 'merge',
-            src: 'all',
-            cloud_types: ['quark', 'baidu'],
-          },
-          timeout: 18000,
-          responseType: 'json',
-        });
+        // 并发请求 PanSou 与豆瓣高清海报，不增加任何额外耗时
+        const [res, posters] = await Promise.all([
+          request(`${base}/api/search`, {
+            method: 'POST',
+            headers: {
+              Referer: `${base}/`,
+              'User-Agent': PANSOU_UA,
+            },
+            body: {
+              kw,
+              res: 'merge',
+              src: 'all',
+              cloud_types: ['quark', 'baidu'],
+            },
+            timeout: 18000,
+            responseType: 'json',
+          }),
+          this.lookupDoubanPosters(kw),
+        ]);
 
         this.lastError = '';
         const merged = res.data?.data?.merged_by_type || res.data?.merged_by_type || {};
+
+        const wrapPoster = (rawImg, fallbackIcon) => {
+          if (!rawImg) return fallbackIcon;
+          return localOrigin
+            ? `${localOrigin}/imageProxy?url=${encodeURIComponent(rawImg)}`
+            : rawImg;
+        };
 
         const normalizeBucket = (arr, provider) => {
           const meta = PROVIDER_META[provider];
@@ -221,14 +295,17 @@ export class PanSouClient {
             const title = cleanNoteTitle(item.note, `${kw} (${meta.tag})`);
             const pwd = String(item.password || '').trim();
             const remark = extractQualityRemark(title, meta.tag);
-            this.rememberTitle(url, title);
+            const rawPoster = pickPosterForTitle(title, posters);
+            const pic = wrapPoster(rawPoster, meta.icon);
+
+            this.rememberMeta(url, { title, pic });
 
             scored.push({
               score: scoreEntry(item, title, kw),
               vod: vodItem({
                 id: encodeShortId(url, pwd),
                 name: title,
-                pic: meta.icon,
+                pic,
                 remarks: remark,
               }),
             });
@@ -264,9 +341,6 @@ export class PanSouClient {
   }
 }
 
-/**
- * 按指定网盘类型（'quark' | 'baidu'）创建独立搜索站点
- */
 export function createPanSouProviderSpider({ provider, panSouClient, panManager }) {
   const meta = PROVIDER_META[provider];
   if (!meta) throw new Error(`Unsupported PanSou provider: ${provider}`);
@@ -294,7 +368,7 @@ export function createPanSouProviderSpider({ provider, panSouClient, panManager 
       const tid = String(body.id || HOME_CATEGORIES[0].type_id).trim();
       const page = Math.max(1, toPositiveInt(body.page ?? body.pg, 1));
       try {
-        const both = await panSouClient.searchBoth(tid);
+        const both = await panSouClient.searchBoth(tid, getLocalOrigin(req));
         const all = both[provider] || [];
         const start = (page - 1) * PAGE_SIZE;
         const slice = all.slice(start, start + PAGE_SIZE);
@@ -317,11 +391,13 @@ export function createPanSouProviderSpider({ provider, panSouClient, panManager 
 
       const payload = decodeShortId(rawId);
       if (payload?.url) {
-        const title = payload.name || panSouClient.getRememberedTitle(payload.url) || `${meta.tag}资源`;
+        const remembered = panSouClient.getRememberedMeta(payload.url);
+        const title = payload.name || remembered?.title || `${meta.tag}资源`;
+        const pic = remembered?.pic || meta.icon;
         return panManager.resolveDetail({
           id: rawId,
           name: title,
-          pic: meta.icon,
+          pic,
           desc: `来源：自建 PanSou（${meta.tag}）\n链接：${payload.url}`,
           shares: [{ url: payload.url, pwd: payload.pwd || '' }],
         });
@@ -351,7 +427,7 @@ export function createPanSouProviderSpider({ provider, panSouClient, panManager 
       if (!wd) return listResult({ page, pagecount: 1, list: [] });
 
       try {
-        const both = await panSouClient.searchBoth(wd);
+        const both = await panSouClient.searchBoth(wd, getLocalOrigin(req));
         const all = both[provider] || [];
         const start = (page - 1) * PAGE_SIZE;
         const slice = all.slice(start, start + PAGE_SIZE);

@@ -1,50 +1,56 @@
+import crypto from 'node:crypto';
 import { request } from '../../core/http.js';
 import { formatFileSize, isVideoFile, naturalSortByName } from './utils.js';
 
 const BAIDU_URL_RE = /(?:pan|yun)\.baidu\.com\/s\/1?([a-zA-Z0-9_-]+)/i;
 const BAIDU_SITE = 'https://pan.baidu.com';
-const BAIDU_WEB_UA =
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-const BAIDU_NETDISK_UA = 'netdisk;P2SP;3.0.10.22;mac;macOS';
+const BAIDU_APP_VERSION = '11.10.4';
+const BAIDU_APP_UA = `netdisk;${BAIDU_APP_VERSION};22081212C;android-android;13;JSbridge4.4.0;jointBridge;1.1.0;`;
+const BAIDU_CHANNEL = 'android_13_22081212C_bd-netdisk_1523a';
+const BAIDU_PLAYER_UA = 'com.android.chrome/131.0.6778.200 (Linux;Android 10) AndroidXMedia3/1.5.1';
 
-function extractCookieValue(cookieStr, key) {
-  const m = String(cookieStr || '').match(new RegExp(`(?:^|;\\s*)${key}=([^;]+)`));
-  return m ? m[1].trim() : '';
+function setCookieKey(cookieStr, key, val) {
+  if (!val) return String(cookieStr || '');
+  const parts = [];
+  for (const seg of String(cookieStr || '').replace(/; /g, ';').split(';')) {
+    const idx = seg.indexOf('=');
+    if (idx <= 0) continue;
+    const k = seg.slice(0, idx).trim();
+    const v = seg.slice(idx + 1).trim();
+    if (k !== key && v) parts.push(`${k}=${v}`);
+  }
+  parts.push(`${key}=${val}`);
+  return parts.join('; ');
 }
 
-function mergeSetCookies(baseCookie, headers) {
-  let rawSetCookie = [];
-  if (typeof headers?.getSetCookie === 'function') {
-    rawSetCookie = headers.getSetCookie();
-  } else if (typeof headers?.get === 'function') {
-    const single = headers.get('set-cookie');
-    if (single) rawSetCookie = single.split(/,(?=[^;]+=)/);
+function getCookieKey(cookieStr, key) {
+  for (const seg of String(cookieStr || '').replace(/; /g, ';').split(';')) {
+    const idx = seg.indexOf('=');
+    if (idx <= 0) continue;
+    if (seg.slice(0, idx).trim() === key) return seg.slice(idx + 1).trim();
   }
-  if (!rawSetCookie || rawSetCookie.length === 0) return baseCookie;
-  const map = new Map();
-  for (const part of String(baseCookie || '').split(';')) {
-    const idx = part.indexOf('=');
-    if (idx > 0) map.set(part.slice(0, idx).trim(), part.slice(idx + 1).trim());
-  }
-  for (const sc of rawSetCookie) {
-    const pair = String(sc).split(';')[0];
-    const idx = pair.indexOf('=');
-    if (idx > 0) map.set(pair.slice(0, idx).trim(), pair.slice(idx + 1).trim());
-  }
-  return Array.from(map.entries())
-    .map(([k, v]) => `${k}=${v}`)
-    .join('; ');
+  return '';
+}
+
+function buildDeviceId(cookie) {
+  const hash = crypto.createHash('md5').update(String(cookie || 'default')).digest('hex').toUpperCase();
+  return `${hash}|0`;
 }
 
 /**
- * 百度网盘驱动（适配 SVIP 会员：分享解析、自动转存清理、原画直链 + 1080P M3U8、个人网盘浏览与搜索）
+ * 百度网盘驱动（完整重构对齐可用协议：
+ * - /share/list 直取分享目录，不再爬 HTML 网页
+ * - /share/transfer 转存到临时目录
+ * - /api/mediainfo (origin=dlna) 一步获取 SVIP 原画直链 + 302 追踪真实 CDN
+ * - /api/streaming 云端 1080P 流作为备选线路
+ * ）
  */
 export class BaiduDriver {
   constructor(getOptions) {
     this.provider = 'baidu';
     this.label = '百度网盘';
     this.getOptions = getOptions;
-    this.bdstokenCache = { cookieKey: '', token: '', fetchedAt: 0 };
+    this.savedPathCache = new Map();
   }
 
   match(url) {
@@ -67,9 +73,10 @@ export class BaiduDriver {
 
   buildHeaders(cookie, extra = {}) {
     return {
-      Referer: 'https://pan.baidu.com/disk/main',
-      Origin: 'https://pan.baidu.com',
-      'User-Agent': BAIDU_WEB_UA,
+      Origin: BAIDU_SITE,
+      Referer: `${BAIDU_SITE}/`,
+      'User-Agent': BAIDU_APP_UA,
+      Accept: 'application/json, text/plain, */*',
       ...(cookie ? { Cookie: cookie } : {}),
       ...extra,
     };
@@ -79,48 +86,20 @@ export class BaiduDriver {
     const opts = await this.getOptions();
     const cookie = String(opts?.cookie || '').trim();
     if (!cookie) {
-      throw new Error('未配置百度网盘 Cookie（需包含 BDUSS），请打开 /website 填写');
+      throw new Error('未配置百度网盘 Cookie（需包含 BDUSS），请打开「配置|中心」填写');
     }
     return { cookie, opts };
   }
 
-  async getBdsToken(cookie) {
-    const key = cookie.slice(0, 48);
-    if (
-      this.bdstokenCache.cookieKey === key &&
-      this.bdstokenCache.token &&
-      Date.now() - this.bdstokenCache.fetchedAt < 30 * 60 * 1000
-    ) {
-      return this.bdstokenCache.token;
-    }
-
-    const res = await request(`${BAIDU_SITE}/api/gettemplatevariable?fields=${encodeURIComponent('["bdstoken","username","uk"]')}`, {
+  async checkStatus() {
+    const { cookie } = await this.requireCookie();
+    const res = await request(`${BAIDU_SITE}/rest/2.0/xpan/nas?method=uinfo`, {
       headers: this.buildHeaders(cookie),
       timeout: 15000,
       responseType: 'json',
     });
-    const token = res.data?.result?.bdstoken || '';
-    if (token) {
-      this.bdstokenCache = { cookieKey: key, token, fetchedAt: Date.now() };
-    }
-    return token;
-  }
-
-  /**
-   * 检测百度网盘 Cookie 有效性与 SVIP 状态
-   */
-  async checkStatus() {
-    const { cookie } = await this.requireCookie();
-    const res = await request(
-      `${BAIDU_SITE}/rest/2.0/xpan/nas?method=uinfo`,
-      {
-        headers: this.buildHeaders(cookie),
-        timeout: 15000,
-        responseType: 'json',
-      },
-    );
     const info = res.data;
-    if (!info || info.errno !== 0) {
+    if (!info || Number(info.errno || 0) !== 0) {
       throw new Error(info?.errmsg || '百度网盘 Cookie 无效或已过期');
     }
     const vipNames = { 0: '普通用户', 1: '普通会员', 2: '超级会员 SVIP' };
@@ -132,9 +111,6 @@ export class BaiduDriver {
     };
   }
 
-  /**
-   * 浏览个人百度网盘目录
-   */
   async listMyFiles(dir = '/', page = 1, num = 100) {
     const { cookie } = await this.requireCookie();
     const cleanDir = dir && dir.startsWith('/') ? dir : `/${dir || ''}`;
@@ -152,7 +128,7 @@ export class BaiduDriver {
       timeout: 15000,
       responseType: 'json',
     });
-    if (res.data?.errno !== 0) {
+    if (Number(res.data?.errno || 0) !== 0) {
       throw new Error(`百度网盘读取目录失败 (errno=${res.data?.errno})`);
     }
     const list = res.data?.list || [];
@@ -170,9 +146,6 @@ export class BaiduDriver {
     return { items, total: items.length };
   }
 
-  /**
-   * 递归列出个人百度某个文件夹内的全部视频
-   */
   async listMyFolderVideos(dirPath, maxDepth = 3) {
     const videos = [];
     const walk = async (dir, depth) => {
@@ -199,9 +172,6 @@ export class BaiduDriver {
     return videos;
   }
 
-  /**
-   * 搜索个人百度网盘中的视频文件
-   */
   async searchMyFiles(keyword, page = 1, num = 50) {
     const { cookie } = await this.requireCookie();
     const url = new URL(`${BAIDU_SITE}/api/search`);
@@ -233,61 +203,29 @@ export class BaiduDriver {
   }
 
   /**
-   * 校验分享提取码并拿到包含 BDCLND 的会话 Cookie
+   * 验证分享提取码，返回 randsk（即 BDCLND 值）
    */
-  async verifyShareCookie(surl, pwd, baseCookie) {
-    let cookie = baseCookie;
-    if (pwd) {
-      const verifyUrl = `${BAIDU_SITE}/share/verify?surl=${encodeURIComponent(surl)}&t=${Date.now()}&channel=chunlei&web=1&app_id=250528&clienttype=0`;
-      const res = await request(verifyUrl, {
-        method: 'POST',
-        headers: this.buildHeaders(cookie, {
-          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-          Referer: `${BAIDU_SITE}/share/init?surl=${encodeURIComponent(surl)}`,
-        }),
-        body: new URLSearchParams({ pwd, vcode: '', vcode_str: '' }).toString(),
-        timeout: 15000,
-        responseType: 'json',
-      });
-      if (res.data?.errno !== 0) {
-        throw new Error(`百度网盘提取码验证失败 (errno=${res.data?.errno})`);
-      }
-      cookie = mergeSetCookies(cookie, res.headers);
-      if (res.data?.randsk && !extractCookieValue(cookie, 'BDCLND')) {
-        cookie = `${cookie}; BDCLND=${encodeURIComponent(res.data.randsk)}`;
-      }
-    }
-    return cookie;
-  }
-
-  /**
-   * 获取分享链接元信息（shareid / uk / root list）
-   */
-  async fetchSharePageMeta(rawCode, cookie) {
-    const pageUrl = `${BAIDU_SITE}/s/${rawCode}`;
-    const res = await request(pageUrl, {
-      headers: this.buildHeaders(cookie, {
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  async verifySharePwd(surl, pwd, baseCookie) {
+    if (!pwd) return '';
+    const verifyUrl = `${BAIDU_SITE}/share/verify?surl=${encodeURIComponent(surl)}&t=${Date.now()}&channel=chunlei&web=1&app_id=250528&clienttype=0`;
+    const res = await request(verifyUrl, {
+      method: 'POST',
+      headers: this.buildHeaders(baseCookie, {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        Referer: `${BAIDU_SITE}/share/init?surl=${encodeURIComponent(surl)}`,
       }),
+      body: new URLSearchParams({ pwd }).toString(),
       timeout: 15000,
-      responseType: 'text',
+      responseType: 'json',
     });
-    const html = res.data || '';
-    const shareId = html.match(/"shareid"\s*:\s*(\d+)/)?.[1] || html.match(/shareid\s*[:=]\s*(\d+)/)?.[1];
-    const uk = html.match(/"uk"\s*:\s*(\d+)/)?.[1] || html.match(/share_uk\s*[:=]\s*"?(\d+)/)?.[1];
-    const title =
-      html.match(/<title>([^<]+)<\/title>/i)?.[1]?.replace(/_免费高速下载\|百度网盘.*$/, '').trim() ||
-      rawCode;
-    return {
-      shareId,
-      uk,
-      title,
-      cookie: mergeSetCookies(cookie, res.headers),
-    };
+    if (Number(res.data?.errno || 0) !== 0) {
+      throw new Error(res.data?.show_msg || res.data?.errmsg || `百度提取码校验失败 (errno=${res.data?.errno})`);
+    }
+    return String(res.data?.randsk || '');
   }
 
   /**
-   * 列出百度分享链接下的全部视频
+   * 直接调用 /share/list 列出分享视频（无需爬网页 HTML，稳定且速度快）
    */
   async listShareVideos(shareUrl, fallbackPwd = '') {
     const parsed = this.parseShareUrl(shareUrl, fallbackPwd);
@@ -295,54 +233,51 @@ export class BaiduDriver {
 
     const opts = await this.getOptions();
     let cookie = String(opts?.cookie || '').trim();
-    cookie = await this.verifyShareCookie(parsed.surl, parsed.pwd, cookie);
+    let randsk = '';
+    if (parsed.pwd) {
+      randsk = await this.verifySharePwd(parsed.surl, parsed.pwd, cookie);
+      if (randsk) {
+        // 百度 verify 返回的 randsk 已包含 URL 编码（如 %3D），切勿重复 encodeURIComponent
+        const safeRandsk = randsk.includes('%') ? randsk : encodeURIComponent(randsk);
+        cookie = setCookieKey(cookie, 'BDCLND', safeRandsk);
+      }
+    }
 
-    const meta = await this.fetchSharePageMeta(parsed.rawCode, cookie);
-    cookie = meta.cookie;
-    const randsk = extractCookieValue(cookie, 'BDCLND');
+    // 1. 直接拉取根目录，同时拿到 uk 和 share_id
+    const rootUrl = `${BAIDU_SITE}/share/list?desc=1&showempty=0&page=1&num=100&order=time&shorturl=${encodeURIComponent(parsed.surl)}&root=1`;
+    const rootRes = await request(rootUrl, {
+      headers: this.buildHeaders(cookie),
+      timeout: 15000,
+      responseType: 'json',
+    });
+    if (Number(rootRes.data?.errno || 0) !== 0) {
+      throw new Error(`百度分享已失效或需要提取码 (errno=${rootRes.data?.errno})`);
+    }
+
+    const shareId = String(rootRes.data?.share_id || rootRes.data?.shareid || '');
+    const uk = String(rootRes.data?.uk || '');
+    const rootList = Array.isArray(rootRes.data?.list) ? rootRes.data.list : [];
+    const title = String(rootRes.data?.title || rootList[0]?.server_filename || parsed.surl);
 
     const videos = [];
-    const fetchList = async ({ dir = '', root = 1, page = 1 }) => {
-      const url = new URL(`${BAIDU_SITE}/share/list`);
-      url.searchParams.set('shorturl', parsed.surl);
-      if (meta.shareId) url.searchParams.set('shareid', meta.shareId);
-      if (meta.uk) url.searchParams.set('uk', meta.uk);
-      url.searchParams.set('root', String(root));
-      if (dir) url.searchParams.set('dir', dir);
-      url.searchParams.set('page', String(page));
-      url.searchParams.set('num', '100');
-      url.searchParams.set('order', 'name');
-      url.searchParams.set('web', '1');
-      url.searchParams.set('channel', 'chunlei');
-      url.searchParams.set('app_id', '250528');
-      url.searchParams.set('clienttype', '0');
+    const visited = new Set();
 
-      const res = await request(url.toString(), {
-        headers: this.buildHeaders(cookie, {
-          Referer: `${BAIDU_SITE}/s/${parsed.rawCode}`,
-        }),
-        timeout: 15000,
-        responseType: 'json',
-      });
-      if (res.data?.errno !== 0) {
-        throw new Error(`百度网盘获取分享列表失败 (errno=${res.data?.errno})`);
-      }
-      return {
-        shareId: String(res.data?.share_id || meta.shareId || ''),
-        uk: String(res.data?.uk || meta.uk || ''),
-        list: res.data?.list || [],
-      };
-    };
-
-    const walk = async (dir, root, depth) => {
-      if (depth > 4) return;
-      const data = await fetchList({ dir, root, page: 1 });
-      const shareId = data.shareId || meta.shareId;
-      const uk = data.uk || meta.uk;
-
-      for (const item of data.list) {
+    const walkList = async (items, depth) => {
+      if (depth > 3 || !Array.isArray(items)) return;
+      for (const item of items) {
         if (Number(item.isdir) === 1) {
-          await walk(item.path, 0, depth + 1);
+          const dirKey = String(item.path || '');
+          if (!dirKey || visited.has(dirKey) || !uk || !shareId) continue;
+          visited.add(dirKey);
+          const subUrl = `${BAIDU_SITE}/share/list?uk=${encodeURIComponent(uk)}&shareid=${encodeURIComponent(shareId)}&order=other&desc=1&showempty=0&page=1&num=100&dir=${encodeURIComponent(dirKey)}&t=${Date.now() * 1000}`;
+          const subRes = await request(subUrl, {
+            headers: this.buildHeaders(cookie),
+            timeout: 15000,
+            responseType: 'json',
+          });
+          if (Number(subRes.data?.errno || 0) === 0 && Array.isArray(subRes.data?.list)) {
+            await walkList(subRes.data.list, depth + 1);
+          }
         } else if (isVideoFile(item.server_filename)) {
           const sizeText = formatFileSize(item.size);
           videos.push({
@@ -355,32 +290,32 @@ export class BaiduDriver {
             uk,
             surl: parsed.surl,
             pwd: parsed.pwd,
-            randsk,
+            randsk: randsk || getCookieKey(cookie, 'BDCLND'),
             size: Number(item.size || 0),
           });
         }
       }
     };
 
-    await walk('', 1, 0);
+    await walkList(rootList, 0);
     videos.sort(naturalSortByName);
 
     return {
       provider: 'baidu',
       label: this.label,
-      title: meta.title,
+      title,
       videos,
     };
   }
 
-  async ensureTempDir(cookie, tempDirPath, bdstoken) {
+  async ensureTempDir(cookie, tempDirPath) {
     const cleanPath = tempDirPath.startsWith('/') ? tempDirPath : `/${tempDirPath}`;
     try {
       await this.listMyFiles(cleanPath, 1, 1);
       return cleanPath;
     } catch {
-      const url = `${BAIDU_SITE}/api/create?a=commit&channel=chunlei&web=1&app_id=250528&bdstoken=${encodeURIComponent(bdstoken)}&clienttype=0`;
-      await request(url, {
+      const createUrl = `${BAIDU_SITE}/api/create?a=commit&channel=chunlei&web=1&app_id=250528&clienttype=0`;
+      await request(createUrl, {
         method: 'POST',
         headers: this.buildHeaders(cookie, {
           'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
@@ -397,7 +332,7 @@ export class BaiduDriver {
     }
   }
 
-  async cleanupTempDir(cookie, tempDirPath, maxKeep = 15, bdstoken = '') {
+  async cleanupTempDir(cookie, tempDirPath, maxKeep = 15) {
     try {
       const url = new URL(`${BAIDU_SITE}/api/list`);
       url.searchParams.set('dir', tempDirPath);
@@ -415,7 +350,7 @@ export class BaiduDriver {
       if (files.length <= maxKeep) return;
       const toDelete = files.slice(maxKeep).map((f) => f.path).filter(Boolean);
       if (toDelete.length === 0) return;
-      const delUrl = `${BAIDU_SITE}/api/filemanager?opera=delete&async=2&onnest=fail&channel=chunlei&web=1&app_id=250528&bdstoken=${encodeURIComponent(bdstoken)}&clienttype=0`;
+      const delUrl = `${BAIDU_SITE}/api/filemanager?opera=delete&async=2&onnest=fail&channel=chunlei&web=1&app_id=250528&clienttype=0`;
       await request(delUrl, {
         method: 'POST',
         headers: this.buildHeaders(cookie, {
@@ -430,30 +365,27 @@ export class BaiduDriver {
     }
   }
 
-  async transferShareFile(cookie, payload, tempDirPath, bdstoken) {
-    let workCookie = cookie;
-    if (payload.randsk && !extractCookieValue(workCookie, 'BDCLND')) {
-      workCookie = `${workCookie}; BDCLND=${payload.randsk}`;
-    } else if (payload.pwd) {
-      workCookie = await this.verifyShareCookie(payload.surl, payload.pwd, workCookie);
+  async transferShareFile(cookie, payload, tempDirPath) {
+    const cacheKey = `${payload.shareId}:${payload.fsId}`;
+    const cached = this.savedPathCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < 20 * 60 * 1000) {
+      return cached.path;
     }
 
-    const url = new URL(`${BAIDU_SITE}/share/transfer`);
-    url.searchParams.set('shareid', String(payload.shareId));
-    url.searchParams.set('from', String(payload.uk));
-    url.searchParams.set('ondup', 'newcopy');
-    url.searchParams.set('async', '1');
-    url.searchParams.set('channel', 'chunlei');
-    url.searchParams.set('web', '1');
-    url.searchParams.set('app_id', '250528');
-    url.searchParams.set('bdstoken', bdstoken);
-    url.searchParams.set('clienttype', '0');
+    let workCookie = cookie;
+    if (payload.randsk) {
+      const val = payload.randsk.includes('%') ? payload.randsk : encodeURIComponent(payload.randsk);
+      workCookie = setCookieKey(workCookie, 'BDCLND', val);
+    } else if (payload.pwd) {
+      const randsk = await this.verifySharePwd(payload.surl, payload.pwd, workCookie);
+      if (randsk) workCookie = setCookieKey(workCookie, 'BDCLND', encodeURIComponent(randsk));
+    }
 
-    const res = await request(url.toString(), {
+    const url = `${BAIDU_SITE}/share/transfer?shareid=${encodeURIComponent(payload.shareId)}&from=${encodeURIComponent(payload.uk)}&ondup=newcopy`;
+    const res = await request(url, {
       method: 'POST',
       headers: this.buildHeaders(workCookie, {
         'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-        Referer: `${BAIDU_SITE}/s/1${payload.surl}`,
       }),
       body: new URLSearchParams({
         fsidlist: `[${payload.fsId}]`,
@@ -463,103 +395,139 @@ export class BaiduDriver {
       responseType: 'json',
     });
 
-    if (res.data?.errno !== 0 && res.data?.errno !== 12) {
-      throw new Error(`百度网盘转存失败 (errno=${res.data?.errno})，请检查 Cookie 与空间`);
+    if (Number(res.data?.errno || 0) !== 0 && Number(res.data?.errno || 0) !== 12) {
+      throw new Error(res.data?.show_msg || res.data?.errmsg || `百度转存失败 (errno=${res.data?.errno})`);
     }
 
-    const transferred = res.data?.extra?.list?.[0]?.to;
-    if (transferred) return transferred;
-    return `${tempDirPath.replace(/\/$/, '')}/${payload.rawName}`;
+    const savedPath = res.data?.extra?.list?.[0]?.to || `${tempDirPath.replace(/\/$/, '')}/${payload.rawName}`;
+    this.savedPathCache.set(cacheKey, { path: savedPath, at: Date.now() });
+    if (this.savedPathCache.size > 100) {
+      const oldest = this.savedPathCache.keys().next().value;
+      if (oldest) this.savedPathCache.delete(oldest);
+    }
+    return savedPath;
   }
 
   /**
-   * 获取个人文件播放地址（SVIP 原画直链 + 云端 1080P/720P M3U8）
+   * 跟踪一次 302 拿到真实 CDN 直链（避免部分播放器不带 UA 跟踪重定向）
    */
-  async getStreamsForPath(cookie, filePath, fsId = '') {
-    const urls = [];
-
-    // 1. 尝试获取 SVIP 高速原画直链 (locatedownload)
+  async resolveRedirect(dlink, headers) {
     try {
-      const locateUrl = new URL('https://d.pcs.baidu.com/rest/2.0/pcs/file');
-      locateUrl.searchParams.set('method', 'locatedownload');
-      locateUrl.searchParams.set('app_id', '250528');
-      locateUrl.searchParams.set('path', filePath);
-      locateUrl.searchParams.set('ver', '4.0');
-      locateUrl.searchParams.set('dtype', '1');
-      locateUrl.searchParams.set('esl', '1');
-      locateUrl.searchParams.set('ehps', '0');
+      const raw = await request(dlink, {
+        method: 'GET',
+        headers,
+        redirect: 'manual',
+        timeout: 12000,
+        responseType: 'raw',
+      });
+      const loc = raw.headers?.get?.('location') || '';
+      return loc || dlink;
+    } catch {
+      return dlink;
+    }
+  }
 
-      const res = await request(locateUrl.toString(), {
-        headers: {
-          Cookie: cookie,
-          'User-Agent': BAIDU_NETDISK_UA,
-        },
-        timeout: 15000,
+  /**
+   * 通过官方 /api/mediainfo (origin=dlna) 获取 SVIP 原画直链
+   */
+  async getMediaInfoDirectUrl(cookie, filePath) {
+    const cuid = buildDeviceId(cookie);
+    const url = new URL(`${BAIDU_SITE}/api/mediainfo`);
+    url.searchParams.set('type', 'M3U8_FLV_264_480');
+    url.searchParams.set('path', filePath);
+    url.searchParams.set('origin', 'dlna');
+    url.searchParams.set('check_blue', '1');
+    url.searchParams.set('app_id', '250528');
+    url.searchParams.set('devuid', cuid);
+    url.searchParams.set('clienttype', '80');
+    url.searchParams.set('channel', BAIDU_CHANNEL);
+    url.searchParams.set('network_type', 'wifi');
+    url.searchParams.set('version', BAIDU_APP_VERSION);
+
+    const res = await request(url.toString(), {
+      headers: this.buildHeaders(cookie),
+      timeout: 15000,
+      responseType: 'json',
+    });
+    const dlink = res.data?.info?.dlink || '';
+    if (!dlink) {
+      throw new Error(res.data?.errmsg || `百度原画直链获取失败 (errno=${res.data?.errno ?? 'unknown'})`);
+    }
+    const playerHeaders = { 'User-Agent': BAIDU_PLAYER_UA };
+    const finalUrl = await this.resolveRedirect(dlink, playerHeaders);
+    return {
+      url: finalUrl,
+      header: playerHeaders,
+    };
+  }
+
+  /**
+   * 云端 1080P M3U8 转码流（备选线路）
+   */
+  async getStreamingM3u8(cookie, filePath) {
+    const cuid = buildDeviceId(cookie);
+    const infoUrl = new URL(`${BAIDU_SITE}/api/mediainfo`);
+    infoUrl.searchParams.set('type', 'M3U8_AUTO_1080');
+    infoUrl.searchParams.set('path', filePath);
+    infoUrl.searchParams.set('app_id', '250528');
+    infoUrl.searchParams.set('devuid', cuid);
+    infoUrl.searchParams.set('clienttype', '80');
+    infoUrl.searchParams.set('channel', BAIDU_CHANNEL);
+    infoUrl.searchParams.set('network_type', 'wifi');
+    infoUrl.searchParams.set('version', BAIDU_APP_VERSION);
+
+    let adToken = '';
+    try {
+      const infoRes = await request(infoUrl.toString(), {
+        headers: this.buildHeaders(cookie),
+        timeout: 12000,
         responseType: 'json',
       });
-      const directList = res.data?.urls || [];
-      if (directList.length > 0 && directList[0]?.url) {
-        urls.push('SVIP原画直链', directList[0].url);
-      }
+      adToken = infoRes.data?.info?.adToken || '';
     } catch {
-      // 回退到 xpan dlink 或 streaming
+      // 无 adToken 时继续尝试直连 streaming
     }
 
-    // 2. 尝试 xpan filemetas dlink
-    if (urls.length === 0 && fsId) {
-      try {
-        const metaUrl = new URL(`${BAIDU_SITE}/rest/2.0/xpan/multimedia`);
-        metaUrl.searchParams.set('method', 'filemetas');
-        metaUrl.searchParams.set('dlink', '1');
-        metaUrl.searchParams.set('fsids', `[${fsId}]`);
-        const res = await request(metaUrl.toString(), {
-          headers: this.buildHeaders(cookie, { 'User-Agent': BAIDU_NETDISK_UA }),
-          timeout: 15000,
-          responseType: 'json',
-        });
-        const dlink = res.data?.list?.[0]?.dlink;
-        if (dlink) {
-          urls.push('原画直链', dlink);
-        }
-      } catch {
-        // 忽略
-      }
-    }
-
-    // 3. 附带百度云端 M3U8 流畅转码流作为备选画质
-    const buildStreamingUrl = (type) =>
-      `${BAIDU_SITE}/api/streaming?path=${encodeURIComponent(filePath)}&type=${type}&app_id=250528&clienttype=0`;
-
-    urls.push('1080P云端流', buildStreamingUrl('M3U8_AUTO_1080'));
-    urls.push('720P云端流', buildStreamingUrl('M3U8_AUTO_720'));
+    const streamUrl = new URL(`${BAIDU_SITE}/api/streaming`);
+    streamUrl.searchParams.set('path', filePath);
+    streamUrl.searchParams.set('type', 'M3U8_AUTO_1080');
+    streamUrl.searchParams.set('app_id', '250528');
+    streamUrl.searchParams.set('clienttype', '80');
+    streamUrl.searchParams.set('ehps', '1');
+    streamUrl.searchParams.set('esl', '1');
+    streamUrl.searchParams.set('isplayer', '1');
+    if (adToken) streamUrl.searchParams.set('adToken', adToken);
 
     return {
-      url: urls,
+      url: streamUrl.toString(),
+      format: 'application/vnd.apple.mpegurl',
       header: {
         Cookie: cookie,
-        Referer: 'https://pan.baidu.com/',
-        'User-Agent': BAIDU_NETDISK_UA,
+        Referer: `${BAIDU_SITE}/`,
+        'User-Agent': BAIDU_APP_UA,
       },
     };
   }
 
   async resolvePlay(payload) {
     const { cookie, opts } = await this.requireCookie();
+    let targetPath = payload.path;
 
-    // 个人百度网盘文件直接播放，无需转存
-    if (payload.mode === 'personal' && payload.path) {
-      return this.getStreamsForPath(cookie, payload.path, payload.fsId);
+    // 分享链接先转存至临时目录再播放
+    if (payload.mode !== 'personal') {
+      const tempDirPath = await this.ensureTempDir(cookie, opts?.tempDirPath || '/MiraPlay_Temp');
+      targetPath = await this.transferShareFile(cookie, payload, tempDirPath);
+      this.cleanupTempDir(cookie, tempDirPath, Number(opts?.maxTempFiles || 15));
     }
 
-    // 分享文件转存至临时目录后再播放
-    const bdstoken = await this.getBdsToken(cookie);
-    const tempDirPath = await this.ensureTempDir(
-      cookie,
-      opts?.tempDirPath || '/MiraPlay_Temp',
-      bdstoken,
-    );
-    const savedPath = await this.transferShareFile(cookie, payload, tempDirPath, bdstoken);
-    this.cleanupTempDir(cookie, tempDirPath, Number(opts?.maxTempFiles || 15), bdstoken);
-    return this.getStreamsForPath(cookie, savedPath);
+    if (payload.quality === 'transcode') {
+      return this.getStreamingM3u8(cookie, targetPath);
+    }
+
+    try {
+      return await this.getMediaInfoDirectUrl(cookie, targetPath);
+    } catch {
+      return this.getStreamingM3u8(cookie, targetPath);
+    }
   }
 }

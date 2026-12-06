@@ -155,9 +155,55 @@ export async function createServer(options = {}) {
     return payload;
   });
 
-  server.addHook('onError', async (_request, _reply, error) => {
+  server.addHook('onError', async (request, reply, error) => {
+    recentLogs.unshift({
+      time: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+      method: request.method,
+      url: String(request.url || ''),
+      status: error.statusCode || 500,
+      error: error?.message || String(error),
+    });
+    if (recentLogs.length > 50) recentLogs.length = 50;
     if (!error.statusCode) error.statusCode = 500;
     return error;
+  });
+
+  // 轻量图片防盗链代理（用于豆瓣高清海报稳定加载）
+  const imgCache = new Map();
+  server.get('/imageProxy', async (req, reply) => {
+    const rawUrl = String(req.query?.url || '').trim();
+    if (!/^https?:\/\//i.test(rawUrl)) {
+      return reply.code(400).send('Invalid url');
+    }
+    const cached = imgCache.get(rawUrl);
+    if (cached && cached.expiresAt > Date.now()) {
+      reply.type(cached.contentType);
+      reply.header('Cache-Control', 'public, max-age=3600');
+      return cached.buf;
+    }
+    try {
+      const headers = {
+        'User-Agent':
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
+      };
+      if (/doubanio\.com|douban\.com/i.test(rawUrl)) {
+        headers.Referer = 'https://movie.douban.com/';
+      }
+      const res = await fetch(rawUrl, { headers, signal: AbortSignal.timeout(8000) });
+      if (!res.ok) return reply.code(res.status).send('Upstream error');
+      const contentType = res.headers.get('content-type') || 'image/jpeg';
+      const buf = Buffer.from(await res.arrayBuffer());
+      imgCache.set(rawUrl, { buf, contentType, expiresAt: Date.now() + 60 * 60 * 1000 });
+      if (imgCache.size > 120) {
+        const oldest = imgCache.keys().next().value;
+        if (oldest) imgCache.delete(oldest);
+      }
+      reply.type(contentType);
+      reply.header('Cache-Control', 'public, max-age=3600');
+      return buf;
+    } catch {
+      return reply.code(502).send('Image proxy failed');
+    }
   });
 
   const db = new ProfileStore({

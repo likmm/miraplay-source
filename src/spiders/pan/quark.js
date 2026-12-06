@@ -2,13 +2,15 @@ import { request } from '../../core/http.js';
 import { formatFileSize, isVideoFile, naturalSortByName, sleep } from './utils.js';
 
 const QUARK_URL_RE = /pan\.quark\.cn\/s\/([a-zA-Z0-9]+)/i;
-const QUARK_API = 'https://drive-pc.quark.cn/1/clouddrive';
+const QUARK_SHARE_API = 'https://drive.quark.cn/1/clouddrive';
+const QUARK_PC_API = 'https://drive-pc.quark.cn/1/clouddrive';
 const QUARK_REFERER = 'https://pan.quark.cn/';
+// 夸克 PC 客户端官方 UA：下载直链与播放接口均校验此 UA
 const QUARK_UA =
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch';
 
 /**
- * 夸克网盘驱动（支持分享解析、自动转存清理、原画直链 + 转码流、个人网盘浏览与搜索）
+ * 夸克网盘驱动（完整修复：夸克 PC UA、drive/drive-pc 分域名、原画与转码双线路、个人网盘浏览）
  */
 export class QuarkDriver {
   constructor(getOptions) {
@@ -17,6 +19,7 @@ export class QuarkDriver {
     this.getOptions = getOptions;
     this.tempDirFidCache = '';
     this.tempDirCacheKey = '';
+    this.savedFidCache = new Map();
   }
 
   match(url) {
@@ -47,8 +50,8 @@ export class QuarkDriver {
     return headers;
   }
 
-  async apiCall(pathname, { method = 'GET', query = {}, body, cookie } = {}) {
-    const url = new URL(`${QUARK_API}${pathname}`);
+  async apiCall(pathname, { base = QUARK_PC_API, method = 'GET', query = {}, body, cookie } = {}) {
+    const url = new URL(`${base}${pathname}`);
     url.searchParams.set('pr', 'ucpro');
     url.searchParams.set('fr', 'pc');
     for (const [k, v] of Object.entries(query)) {
@@ -70,20 +73,17 @@ export class QuarkDriver {
     const opts = await this.getOptions();
     const cookie = String(opts?.cookie || '').trim();
     if (!cookie) {
-      throw new Error('未配置夸克网盘 Cookie，请打开 /website 填写');
+      throw new Error('未配置夸克网盘 Cookie，请打开「配置|中心」填写');
     }
     return { cookie, opts };
   }
 
-  /**
-   * 检测夸克 Cookie 有效性与会员状态
-   */
   async checkStatus() {
     const { cookie } = await this.requireCookie();
     const res = await this.apiCall('/member', {
       method: 'GET',
       cookie,
-      query: { fetch_subscribe: 'true', _ch: 'home' },
+      query: { fetch_subscribe: 'true', fetch_identity: 'true', _ch: 'home', sys: 'win32', ve: '3.8.1' },
     });
     const info = res?.data;
     if (!info) throw new Error(res?.message || '夸克 Cookie 无效或已失效');
@@ -96,9 +96,6 @@ export class QuarkDriver {
     };
   }
 
-  /**
-   * 浏览个人夸克网盘指定目录
-   */
   async listMyFiles(pdirFid = '0', page = 1, size = 100) {
     const { cookie } = await this.requireCookie();
     const res = await this.apiCall('/file/sort', {
@@ -127,9 +124,6 @@ export class QuarkDriver {
     return { items, total };
   }
 
-  /**
-   * 递归收集个人夸克某个文件夹下的全部视频
-   */
   async listMyFolderVideos(folderFid, maxDepth = 3) {
     const videos = [];
     const walk = async (fid, depth) => {
@@ -155,9 +149,6 @@ export class QuarkDriver {
     return videos;
   }
 
-  /**
-   * 搜索个人夸克网盘中的视频文件
-   */
   async searchMyFiles(keyword, page = 1, size = 50) {
     const { cookie } = await this.requireCookie();
     const res = await this.apiCall('/file/search', {
@@ -188,12 +179,13 @@ export class QuarkDriver {
 
   async getShareToken(pwdId, passcode, cookie) {
     const data = await this.apiCall('/share/sharepage/token', {
+      base: QUARK_SHARE_API,
       method: 'POST',
       cookie,
       body: { pwd_id: pwdId, passcode: passcode || '' },
     });
     if (data?.status !== 200 || !data?.data?.stoken) {
-      throw new Error(data?.message || '夸克网盘获取分享 Token 失败');
+      throw new Error(data?.message || '夸克分享已失效或需要提取码');
     }
     return {
       stoken: data.data.stoken,
@@ -215,6 +207,7 @@ export class QuarkDriver {
       let page = 1;
       while (page <= 10) {
         const res = await this.apiCall('/share/sharepage/detail', {
+          base: QUARK_SHARE_API,
           method: 'GET',
           cookie,
           query: {
@@ -232,7 +225,7 @@ export class QuarkDriver {
         for (const item of list) {
           if (item.dir) {
             await walk(item.fid, depth + 1);
-          } else if (isVideoFile(item.file_name)) {
+          } else if (Number(item.category) === 1 || isVideoFile(item.file_name)) {
             const sizeText = formatFileSize(item.size);
             videos.push({
               provider: 'quark',
@@ -266,7 +259,7 @@ export class QuarkDriver {
     const listRes = await this.apiCall('/file/sort', {
       method: 'GET',
       cookie,
-      query: { pdir_fid: '0', _page: 1, _size: 100, _sort: 'file_type:asc,updated_at:desc' },
+      query: { pdir_fid: '0', _page: 1, _size: 100, uc_param_str: '' },
     });
     const existing = (listRes?.data?.list || []).find(
       (item) => item.dir && item.file_name === tempDirName,
@@ -280,6 +273,7 @@ export class QuarkDriver {
     const createRes = await this.apiCall('/file', {
       method: 'POST',
       cookie,
+      query: { uc_param_str: '' },
       body: { pdir_fid: '0', file_name: tempDirName, dir_path: '', dir_init_lock: false },
     });
     const fid = createRes?.data?.fid;
@@ -312,112 +306,126 @@ export class QuarkDriver {
   }
 
   async saveToTempDir(cookie, payload, tempDirFid) {
+    const cacheKey = `${payload.pwdId}:${payload.fid}`;
+    const cached = this.savedFidCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < 20 * 60 * 1000) {
+      return cached.fid;
+    }
+
     const saveRes = await this.apiCall('/share/sharepage/save', {
       method: 'POST',
       cookie,
       body: {
         fid_list: [payload.fid],
         fid_token_list: [payload.shareFidToken],
+        pdir_fid: '0',
         to_pdir_fid: tempDirFid,
         pwd_id: payload.pwdId,
         stoken: payload.stoken,
-        pdir_fid: '0',
-        scene: 'link',
       },
     });
     const taskId = saveRes?.data?.task_id;
-    if (!taskId) throw new Error(saveRes?.message || '夸克转存失败，请检查 Cookie');
+    if (!taskId) {
+      throw new Error(saveRes?.message || '夸克转存失败，请检查 Cookie 或网盘剩余空间');
+    }
 
-    for (let retry = 0; retry < 15; retry += 1) {
-      await sleep(500);
+    for (let retry = 0; retry < 20; retry += 1) {
       const taskRes = await this.apiCall('/task', {
         method: 'GET',
         cookie,
         query: { task_id: taskId, retry_index: retry },
       });
-      const status = taskRes?.data?.status;
-      if (status === 2) {
-        const fids = taskRes?.data?.save_as?.save_as_top_fids || [];
-        if (fids.length > 0) return fids[0];
-        throw new Error('夸克转存完成但未返回文件 ID');
+      const fids = taskRes?.data?.save_as?.save_as_top_fids || [];
+      if (fids[0]) {
+        this.savedFidCache.set(cacheKey, { fid: fids[0], at: Date.now() });
+        if (this.savedFidCache.size > 100) {
+          const oldest = this.savedFidCache.keys().next().value;
+          if (oldest) this.savedFidCache.delete(oldest);
+        }
+        return fids[0];
       }
-      if (status === 3) throw new Error(taskRes?.data?.message || '夸克转存失败');
+      if (taskRes?.data?.status === 3) {
+        throw new Error(taskRes?.data?.message || '夸克转存任务失败');
+      }
+      await sleep(500);
     }
-    throw new Error('夸克转存超时');
+    throw new Error('夸克转存超时，未获得文件 ID');
   }
 
-  async getStreamsForFid(cookie, fid) {
-    const urls = [];
+  async getOriginalUrl(cookie, fid) {
+    const dlRes = await this.apiCall('/file/download', {
+      method: 'POST',
+      cookie,
+      body: { fids: [fid] },
+    });
+    const url = dlRes?.data?.[0]?.download_url || '';
+    if (!url) throw new Error(dlRes?.message || '夸克原画直链为空');
+    return url;
+  }
 
-    // 1. 优先原画下载直链
-    try {
-      const dlRes = await this.apiCall('/file/download', {
-        method: 'POST',
-        cookie,
-        body: { fids: [fid] },
-      });
-      const dlUrl = dlRes?.data?.[0]?.download_url;
-      if (dlUrl) {
-        urls.push('原画直链', dlUrl);
-      }
-    } catch {
-      // 忽略，继续获取转码流
+  async getTranscodeUrl(cookie, fid) {
+    const transRes = await this.apiCall('/file/v2/play', {
+      method: 'POST',
+      cookie,
+      body: {
+        fid,
+        resolutions: 'normal,low,high,super,2k,4k',
+        supports: 'fmp4,m3u8',
+      },
+    });
+    const list = transRes?.data?.video_list || [];
+    for (const q of ['4k', '2k', 'super', 'high', 'normal', 'low']) {
+      const found = list.find((v) => String(v?.resolution || '').toLowerCase() === q && v?.video_info?.url);
+      if (found) return found.video_info.url;
+    }
+    const any = list.find((v) => v?.video_info?.url);
+    if (!any) throw new Error(transRes?.message || '夸克转码播放地址为空');
+    return any.video_info.url;
+  }
+
+  async resolvePlay(payload) {
+    const { cookie, opts } = await this.requireCookie();
+    let targetFid = payload.fid;
+
+    // 分享链接先转存至临时目录再播放
+    if (payload.mode !== 'personal') {
+      const tempDirFid = await this.ensureTempDir(cookie, opts?.tempDirName || 'MiraPlay_Temp');
+      targetFid = await this.saveToTempDir(cookie, payload, tempDirFid);
+      this.cleanupTempDir(cookie, tempDirFid, Number(opts?.maxTempFiles || 15));
     }
 
-    // 2. 云端多清晰度转码流
-    try {
-      const transRes = await this.apiCall('/file/v2/play', {
-        method: 'POST',
-        cookie,
-        body: {
-          fid,
-          resolutions: '4k,2k,super,high,normal,low',
-          supports: 'fmp4,m3u8',
-        },
-      });
-      const labelMap = {
-        '4k': '4K转码',
-        '2k': '2K转码',
-        super: '超清转码',
-        high: '高清转码',
-        normal: '标清转码',
-      };
-      for (const item of transRes?.data?.video_list || []) {
-        const streamUrl = item?.video_info?.url;
-        if (!streamUrl) continue;
-        const name = labelMap[item.resolution] || item.resolution || '云端流';
-        urls.push(name, streamUrl);
+    const preferTranscode = payload.quality === 'transcode';
+    let finalUrl = '';
+    let lastErr = null;
+
+    if (preferTranscode) {
+      try {
+        finalUrl = await this.getTranscodeUrl(cookie, targetFid);
+      } catch (err) {
+        lastErr = err;
+        finalUrl = await this.getOriginalUrl(cookie, targetFid);
       }
-    } catch {
-      // 忽略
+    } else {
+      try {
+        finalUrl = await this.getOriginalUrl(cookie, targetFid);
+      } catch (err) {
+        lastErr = err;
+        finalUrl = await this.getTranscodeUrl(cookie, targetFid);
+      }
     }
 
-    if (urls.length === 0) {
-      throw new Error('夸克未能获取播放地址，请检查账号空间与 Cookie');
+    if (!finalUrl) {
+      throw lastErr || new Error('夸克未能获取播放地址');
     }
 
     return {
-      url: urls.length === 2 ? urls[1] : urls,
+      url: finalUrl,
+      format: finalUrl.toLowerCase().includes('.m3u8') ? 'application/vnd.apple.mpegurl' : undefined,
       header: {
         Cookie: cookie,
         Referer: QUARK_REFERER,
         'User-Agent': QUARK_UA,
       },
     };
-  }
-
-  async resolvePlay(payload) {
-    const { cookie, opts } = await this.requireCookie();
-
-    // 个人网盘文件直接播放，无需转存
-    if (payload.mode === 'personal' && payload.fid) {
-      return this.getStreamsForFid(cookie, payload.fid);
-    }
-
-    // 分享链接先转存至临时目录再播放
-    const tempDirFid = await this.ensureTempDir(cookie, opts?.tempDirName || 'MiraPlay_Temp');
-    const savedFid = await this.saveToTempDir(cookie, payload, tempDirFid);
-    this.cleanupTempDir(cookie, tempDirFid, Number(opts?.maxTempFiles || 15));
-    return this.getStreamsForFid(cookie, savedFid);
   }
 }
