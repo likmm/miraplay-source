@@ -1,5 +1,6 @@
 import Fastify from 'fastify';
 import { defaultConfig } from '../config/default.js';
+import { httpClient } from './http.js';
 import { ProfileStore, STORE_KEYS } from './storage.js';
 import { CmsManager } from '../spiders/cms.js';
 import { createDoubanSpider } from '../spiders/douban.js';
@@ -186,10 +187,15 @@ export async function createServer(options = {}) {
       if (/doubanio\.com|douban\.com/i.test(rawUrl)) {
         headers.Referer = 'https://movie.douban.com/';
       }
-      const res = await fetch(rawUrl, { headers, signal: AbortSignal.timeout(8000) });
-      if (!res.ok) return reply.code(res.status).send('Upstream error');
-      const contentType = res.headers.get('content-type') || 'image/jpeg';
-      const buf = Buffer.from(await res.arrayBuffer());
+      const res = await httpClient.get(rawUrl, {
+        headers,
+        responseType: 'arraybuffer',
+        timeout: 8000,
+        validateStatus: () => true,
+      });
+      if (res.status < 200 || res.status >= 300) return reply.code(res.status).send('Upstream error');
+      const contentType = res.headers['content-type'] || 'image/jpeg';
+      const buf = Buffer.from(res.data);
       imgCache.set(rawUrl, { buf, contentType, expiresAt: Date.now() + 60 * 60 * 1000 });
       if (imgCache.size > 120) {
         const oldest = imgCache.keys().next().value;

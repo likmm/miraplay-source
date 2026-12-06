@@ -1,4 +1,4 @@
-import { request } from '../core/http.js';
+import { httpClient, request } from '../core/http.js';
 import {
   detailResult,
   homeResult,
@@ -182,21 +182,20 @@ export class PanSouClient {
         return { entry, state: cached.state };
       }
       try {
-        const res = await fetch(
+        const res = await httpClient.post(
           'https://drive.quark.cn/1/clouddrive/share/sharepage/token?pr=ucpro&fr=pc',
+          { pwd_id: pwdId, passcode: entry.pwd || '' },
           {
-            method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               Referer: 'https://pan.quark.cn/',
               'User-Agent': quarkUA,
             },
-            body: JSON.stringify({ pwd_id: pwdId, passcode: entry.pwd || '' }),
-            signal: AbortSignal.timeout(1800),
+            timeout: 2200,
+            validateStatus: () => true,
           },
         );
-        const json = await res.json().catch(() => ({}));
-        const state = res.status === 200 && json?.data?.stoken ? 'alive' : 'dead';
+        const state = res.status === 200 && res.data?.data?.stoken ? 'alive' : 'dead';
         this.quarkAliveCache.set(pwdId, { state, expiresAt: Date.now() + 5 * 60 * 1000 });
         if (this.quarkAliveCache.size > 500) {
           const oldest = this.quarkAliveCache.keys().next().value;

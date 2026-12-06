@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
-import { Readable } from 'node:stream';
-import { request } from '../core/http.js';
+import { httpClient, request } from '../core/http.js';
 import {
   detailResult,
   homeResult,
@@ -680,17 +679,18 @@ export function createBilibiliSpider({ db, defaultCookie = '' } = {}) {
           headers.Range = req.headers.range;
         }
 
-        const upstream = await fetch(targetUrl, {
+        const upstream = await httpClient.get(targetUrl, {
           headers,
-          signal: AbortSignal.timeout(30000),
+          responseType: 'stream',
+          timeout: 30000,
+          validateStatus: () => true,
         });
         reply.code(upstream.status);
         for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
-          const val = upstream.headers.get(h);
+          const val = upstream.headers?.[h];
           if (val) reply.header(h, val);
         }
-        if (!upstream.body) return reply.send();
-        return reply.send(Readable.fromWeb(upstream.body));
+        return reply.send(upstream.data);
       }
 
       // 2. MPD 清单代理

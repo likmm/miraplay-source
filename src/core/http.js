@@ -1,9 +1,56 @@
-/**
- * 轻量 HTTP 客户端（基于 Node 原生 fetch，无额外依赖）
- */
+import dns from 'node:dns';
+import http from 'node:http';
+import https from 'node:https';
+import axios from 'axios';
+
+// 对齐 CatPawOpen 与 MiraPlay iOS 内置 Node 运行时：优先 IPv4，避免 Happy Eyeballs/IPv6 超时
+try {
+  dns.setDefaultResultOrder?.('ipv4first');
+} catch {
+  // 旧版运行时忽略
+}
 
 export const DEFAULT_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+export const httpAgent = new http.Agent({ keepAlive: true, family: 4 });
+export const httpsAgent = new https.Agent({
+  keepAlive: true,
+  family: 4,
+  rejectUnauthorized: false,
+});
+
+/**
+ * 统一 axios 实例（基于 Node 原生 http/https 模块，完全兼容 iOS/tvOS 无 JIT/WASM 环境）
+ */
+export const httpClient = axios.create({
+  httpAgent,
+  httpsAgent,
+  timeout: 15000,
+  maxRedirects: 5,
+  // 禁用环境变量里的意外代理干扰局域网直连（如 10.10.10.80:8080）
+  proxy: false,
+});
+
+function wrapHeaders(rawHeaders = {}) {
+  const normalized = {};
+  for (const [k, v] of Object.entries(rawHeaders || {})) {
+    normalized[k.toLowerCase()] = v;
+  }
+  return {
+    raw: normalized,
+    get(name) {
+      const val = normalized[String(name || '').toLowerCase()];
+      if (Array.isArray(val)) return val.join(', ');
+      return val ?? null;
+    },
+    getSetCookie() {
+      const sc = normalized['set-cookie'];
+      if (!sc) return [];
+      return Array.isArray(sc) ? sc : [String(sc)];
+    },
+  };
+}
 
 export async function request(url, options = {}) {
   const {
@@ -15,70 +62,85 @@ export async function request(url, options = {}) {
     redirect = 'follow',
   } = options;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error(`Request timeout (${timeout}ms): ${url}`)), timeout);
-
   const finalHeaders = {
     'User-Agent': DEFAULT_UA,
     ...headers,
   };
 
-  let finalBody = body;
-  if (body && typeof body === 'object' && !(body instanceof Uint8Array) && !(body instanceof URLSearchParams)) {
-    finalBody = JSON.stringify(body);
+  let data = body;
+  if (
+    body &&
+    typeof body === 'object' &&
+    !(body instanceof Uint8Array) &&
+    !(body instanceof Buffer) &&
+    !(body instanceof URLSearchParams)
+  ) {
+    data = JSON.stringify(body);
     if (!Object.keys(finalHeaders).some((k) => k.toLowerCase() === 'content-type')) {
       finalHeaders['Content-Type'] = 'application/json; charset=utf-8';
     }
   }
 
+  const axiosCfg = {
+    url,
+    method: String(method || 'GET').toUpperCase(),
+    headers: finalHeaders,
+    data,
+    timeout,
+    maxRedirects: redirect === 'manual' ? 0 : 5,
+    responseType: 'text',
+    transformResponse: [(v) => v],
+    validateStatus: () => true,
+  };
+
+  let res;
   try {
-    const res = await fetch(url, {
-      method,
-      headers: finalHeaders,
-      body: finalBody,
-      redirect,
-      signal: controller.signal,
-    });
-
-    if (responseType === 'raw') {
-      return res;
-    }
-
-    const text = await res.text();
-    if (!res.ok) {
-      const err = new Error(`HTTP ${res.status} ${res.statusText} (${url})`);
-      err.status = res.status;
-      err.body = text.slice(0, 500);
-      throw err;
-    }
-
-    if (responseType === 'text') {
-      return { status: res.status, headers: res.headers, data: text };
-    }
-
-    if (responseType === 'json') {
-      return { status: res.status, headers: res.headers, data: JSON.parse(text) };
-    }
-
-    // auto 模式：尝试按 JSON 解析，失败则回退纯文本
-    try {
-      return { status: res.status, headers: res.headers, data: JSON.parse(text) };
-    } catch {
-      return { status: res.status, headers: res.headers, data: text };
-    }
+    res = await httpClient.request(axiosCfg);
   } catch (err) {
-    // 展开 Node 原生 fetch 隐藏在 err.cause 中的真实网络错误码（如 ECONNREFUSED / EHOSTUNREACH / EPERM）
-    if (err && err.cause) {
-      const code = err.cause.code || '';
-      const msg = err.cause.message || String(err.cause);
-      const detail = [code, msg].filter(Boolean).join(' ');
-      if (detail && !String(err.message || '').includes(detail)) {
-        err.message = `${err.message || 'fetch failed'} (${detail}) [${url}]`;
-      }
-    }
+    const code = err?.code || err?.cause?.code || '';
+    const msg = err?.message || String(err);
+    const wrapped = new Error(`${code ? `[${code}] ` : ''}${msg} (${url})`);
+    wrapped.code = code;
+    throw wrapped;
+  }
+
+  const wrappedHeaders = wrapHeaders(res.headers);
+  const text = typeof res.data === 'string' ? res.data : String(res.data ?? '');
+
+  if (responseType === 'raw') {
+    return {
+      status: res.status,
+      ok: res.status >= 200 && res.status < 300,
+      headers: wrappedHeaders,
+      data: text,
+      async text() {
+        return text;
+      },
+      async json() {
+        return JSON.parse(text);
+      },
+    };
+  }
+
+  if (res.status < 200 || res.status >= 300) {
+    const err = new Error(`HTTP ${res.status} ${res.statusText || ''} (${url})`);
+    err.status = res.status;
+    err.body = text.slice(0, 500);
     throw err;
-  } finally {
-    clearTimeout(timer);
+  }
+
+  if (responseType === 'text') {
+    return { status: res.status, headers: wrappedHeaders, data: text };
+  }
+
+  if (responseType === 'json') {
+    return { status: res.status, headers: wrappedHeaders, data: JSON.parse(text) };
+  }
+
+  try {
+    return { status: res.status, headers: wrappedHeaders, data: JSON.parse(text) };
+  } catch {
+    return { status: res.status, headers: wrappedHeaders, data: text };
   }
 }
 
