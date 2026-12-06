@@ -1,5 +1,5 @@
 /**
- * 专属定制版 /website 管理面板（Bilibili 大会员 + 百度网盘 SVIP + 夸克网盘 + IPTV）
+ * 极简专属 /website 管理面板（支持 B站 / 百度网盘 / 夸克网盘三端扫码登录自动保存）
  */
 export function renderPanelHtml(sourceName = 'MyMiraSource') {
   const safeName = String(sourceName).replace(/[<>&"]/g, '');
@@ -8,7 +8,7 @@ export function renderPanelHtml(sourceName = 'MyMiraSource') {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
-<title>${safeName} - 管理面板</title>
+<title>${safeName} - 配置中心</title>
 <style>
   :root {
     --bg: #0f1419;
@@ -19,6 +19,7 @@ export function renderPanelHtml(sourceName = 'MyMiraSource') {
     --muted: #8fa1b3;
     --accent: #4ade80;
     --accent-dim: rgba(74,222,128,.14);
+    --blue: #60a5fa;
     --danger: #f87171;
     --radius: 12px;
   }
@@ -30,7 +31,7 @@ export function renderPanelHtml(sourceName = 'MyMiraSource') {
     font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", sans-serif;
     min-height: 100vh;
   }
-  .wrap { max-width: 960px; margin: 0 auto; padding: 20px 16px 64px; }
+  .wrap { max-width: 920px; margin: 0 auto; padding: 20px 16px 64px; }
   header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
   .brand h1 { margin: 0; font-size: 20px; display: flex; align-items: center; gap: 8px; }
   .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--accent-dim); color: var(--accent); font-weight: 600; }
@@ -41,18 +42,19 @@ export function renderPanelHtml(sourceName = 'MyMiraSource') {
   .panel { display: none; }
   .panel.active { display: block; }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; margin-bottom: 14px; }
-  .card h2 { margin: 0 0 8px; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+  .card h2 { margin: 0 0 8px; font-size: 15px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .card p.tip { margin: 0 0 12px; color: var(--muted); font-size: 12px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
   .stat { background: var(--card-2); border-radius: 10px; padding: 12px; border: 1px solid var(--border); }
   .stat .k { color: var(--muted); font-size: 12px; }
   .stat .v { font-size: 18px; font-weight: 700; margin-top: 2px; }
   label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
   input, textarea { width: 100%; background: #10161d; border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 9px 11px; font: inherit; outline: none; }
   input:focus, textarea:focus { border-color: rgba(74,222,128,.55); }
-  textarea { min-height: 78px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  textarea { min-height: 74px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
   .btn { background: var(--accent); color: #082010; border: none; border-radius: 8px; padding: 8px 14px; font-weight: 600; cursor: pointer; font-size: 13px; }
+  .btn.qr { background: rgba(96,165,250,.18); color: #93c5fd; border: 1px solid rgba(96,165,250,.4); }
   .btn.sec { background: var(--card-2); color: var(--text); border: 1px solid var(--border); }
   .btn.danger { background: rgba(248,113,113,.15); color: var(--danger); border: 1px solid rgba(248,113,113,.3); }
   .btn.sm { padding: 5px 10px; font-size: 12px; }
@@ -64,6 +66,14 @@ export function renderPanelHtml(sourceName = 'MyMiraSource') {
   .pill.ok { background: var(--accent-dim); color: var(--accent); }
   .switch { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
   .switch input { width: auto; }
+  .qr-box {
+    display: none; margin-top: 14px; padding: 16px; border-radius: 12px;
+    background: #111820; border: 1px dashed rgba(96,165,250,.45);
+    text-align: center;
+  }
+  .qr-box.show { display: block; }
+  .qr-box img { width: 210px; height: 210px; border-radius: 10px; background: #fff; padding: 6px; }
+  .qr-status { margin-top: 8px; font-size: 13px; color: #93c5fd; }
   .toast { position: fixed; right: 16px; bottom: 16px; background: #1c2a22; border: 1px solid rgba(74,222,128,.45); color: #dcfce7; padding: 10px 14px; border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.45); opacity: 0; transform: translateY(10px); transition: .2s; pointer-events: none; z-index: 99; }
   .toast.show { opacity: 1; transform: translateY(0); }
   .toast.err { background: #2d181a; border-color: rgba(248,113,113,.5); color: #fee2e2; }
@@ -74,8 +84,8 @@ export function renderPanelHtml(sourceName = 'MyMiraSource') {
 <div class="wrap">
   <header>
     <div class="brand">
-      <h1>${safeName} <span class="badge">B站 · 百度 · 夸克 · IPTV</span></h1>
-      <div class="sub">个人专属 MiraPlay 订阅源管理后台（凭证仅保存在本机/客户端）</div>
+      <h1>${safeName} <span class="badge">夸克 · 百度 · B站 · IPTV</span></h1>
+      <div class="sub">支持手机 App 扫码一键获取并自动保存 Cookie</div>
     </div>
     <div class="row" style="margin:0">
       <a class="btn sec sm" href="/config" target="_blank" style="text-decoration:none">查看 /config</a>
@@ -84,73 +94,93 @@ export function renderPanelHtml(sourceName = 'MyMiraSource') {
   </header>
 
   <div class="tabs">
-    <button class="tab active" data-tab="accounts">会员账号</button>
+    <button class="tab active" data-tab="accounts">扫码与账号</button>
     <button class="tab" data-tab="live">IPTV 直播</button>
-    <button class="tab" data-tab="shares">网盘片单</button>
     <button class="tab" data-tab="sites">站点顺序</button>
     <button class="tab" data-tab="cms">可选采集站</button>
-    <button class="tab" data-tab="backup">备份与调试</button>
+    <button class="tab" data-tab="backup">备份与日志</button>
   </div>
 
-  <!-- 会员账号（Bilibili + 百度网盘 + 夸克网盘） -->
+  <!-- 扫码与账号 -->
   <section id="tab-accounts" class="panel active">
     <div class="grid" style="margin-bottom:14px">
-      <div class="stat"><div class="k">Bilibili 大会员</div><div class="v" id="st-bili">-</div></div>
-      <div class="stat"><div class="k">百度网盘 SVIP</div><div class="v" id="st-baidu">-</div></div>
       <div class="stat"><div class="k">夸克网盘</div><div class="v" id="st-quark">-</div></div>
+      <div class="stat"><div class="k">百度网盘 SVIP</div><div class="v" id="st-baidu">-</div></div>
+      <div class="stat"><div class="k">Bilibili 大会员</div><div class="v" id="st-bili">-</div></div>
       <div class="stat"><div class="k">IPTV 频道数</div><div class="v" id="st-live">-</div></div>
     </div>
 
+    <!-- PanSou -->
     <div class="card">
-      <h2>自建 PanSou 搜索引擎（夸克 + 百度全网搜） <span class="pill" id="pansou-check-tag">未检测</span></h2>
-      <p class="tip">填入你局域网部署的 PanSou 地址（默认 <code>http://10.10.10.80:8080</code>），驱动「夸克|全网搜」与「百度|全网搜」。</p>
-      <label>PanSou 服务地址</label>
+      <h2>自建 PanSou 搜索引擎 <span class="pill" id="pansou-check-tag">未检测</span></h2>
+      <p class="tip">驱动「夸克|全网搜」与「百度|全网搜」，默认直连 <code>http://10.10.10.80:8080</code>。</p>
       <input id="ss-pansou" placeholder="http://10.10.10.80:8080">
       <div class="row">
-        <button class="btn" onclick="saveSearchSites()">保存 PanSou 地址</button>
+        <button class="btn" onclick="saveSearchSites()">保存地址</button>
         <button class="btn sec" onclick="checkPanSou()">测试连通性</button>
         <button class="btn sec" onclick="testPanSouSearch()">实测搜「沙丘」</button>
       </div>
       <div id="pansou-test-out" class="sub" style="margin-top:8px"></div>
     </div>
 
-    <div class="card">
-      <h2>Bilibili 大会员 Cookie <span class="pill" id="bili-check-tag">未验证</span></h2>
-      <p class="tip">浏览器登录 bilibili.com 后，在开发者工具请求头中复制完整 Cookie（至少包含 <code>SESSDATA</code>），解锁 4K/1080P60、大会员番剧影视与「稍后再看」。</p>
-      <textarea id="bili-cookie" placeholder="SESSDATA=xxx; bili_jct=xxx; DedeUserID=xxx"></textarea>
-      <div class="row">
-        <button class="btn" onclick="saveBili()">保存 B站 Cookie</button>
-        <button class="btn sec" onclick="checkAccount('bilibili')">验证登录与大会员</button>
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>百度网盘 SVIP <span class="pill" id="baidu-check-tag">未验证</span></h2>
-      <p class="tip">浏览器登录 pan.baidu.com 复制包含 <code>BDUSS</code>（及 <code>STOKEN</code>）的 Cookie。支持直接浏览个人百度网盘、分享转存播放与 SVIP 原画直链。</p>
-      <label>百度网盘 Cookie</label>
-      <textarea id="pan-baidu" placeholder="BDUSS=xxx; STOKEN=xxx; ..."></textarea>
-      <div class="grid">
-        <div><label>个人网盘起始浏览路径</label><input id="pan-baidu-root" placeholder="/ 或 /影视" value="/"></div>
-        <div><label>分享转存临时目录</label><input id="pan-baidu-temp" placeholder="/MiraPlay_Temp" value="/MiraPlay_Temp"></div>
-      </div>
-      <div class="row">
-        <button class="btn" onclick="savePanCreds()">保存网盘设置</button>
-        <button class="btn sec" onclick="checkAccount('baidu')">验证百度账号</button>
-      </div>
-    </div>
-
+    <!-- 夸克网盘 -->
     <div class="card">
       <h2>夸克网盘 <span class="pill" id="quark-check-tag">未验证</span></h2>
-      <p class="tip">浏览器登录 pan.quark.cn 复制请求头中的完整 Cookie。支持浏览个人夸克网盘、分享转存自动清理与原画/4K 播放。</p>
-      <label>夸克网盘 Cookie</label>
-      <textarea id="pan-quark" placeholder="粘贴 pan.quark.cn 完整 Cookie"></textarea>
-      <div class="grid">
-        <div><label>个人网盘起始目录 ID（默认 0 为根目录）</label><input id="pan-quark-root" placeholder="0" value="0"></div>
-        <div><label>分享转存临时目录名</label><input id="pan-quark-temp" placeholder="MiraPlay_Temp" value="MiraPlay_Temp"></div>
-      </div>
+      <p class="tip">点击「夸克扫码登录」，使用夸克 App 扫一扫确认，自动保存完整 PC 播放 Cookie。</p>
+      <textarea id="pan-quark" placeholder="可扫码自动填充，也可手动粘贴夸克 Cookie"></textarea>
+      <label>分享转存临时目录名</label>
+      <input id="pan-quark-temp" placeholder="MiraPlay_Temp" value="MiraPlay_Temp">
       <div class="row">
-        <button class="btn" onclick="savePanCreds()">保存网盘设置</button>
-        <button class="btn sec" onclick="checkAccount('quark')">验证夸克账号</button>
+        <button class="btn qr" onclick="startQrLogin('quark')">夸克扫码登录</button>
+        <button class="btn" onclick="savePanCreds()">手动保存</button>
+        <button class="btn sec" onclick="checkAccount('quark')">验证账号</button>
+      </div>
+      <div class="qr-box" id="qr-quark">
+        <img id="qr-img-quark" alt="夸克登录二维码">
+        <div class="qr-status" id="qr-msg-quark"></div>
+        <div class="row" style="justify-content:center">
+          <button class="btn sec sm" onclick="cancelQrLogin('quark')">取消扫码</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 百度网盘 -->
+    <div class="card">
+      <h2>百度网盘 SVIP <span class="pill" id="baidu-check-tag">未验证</span></h2>
+      <p class="tip">点击「百度扫码登录」，使用百度网盘 App 扫一扫确认，自动保存 BDUSS / STOKEN 等完整凭证。</p>
+      <textarea id="pan-baidu" placeholder="可扫码自动填充，也可手动粘贴百度 Cookie"></textarea>
+      <label>分享转存临时目录</label>
+      <input id="pan-baidu-temp" placeholder="/MiraPlay_Temp" value="/MiraPlay_Temp">
+      <div class="row">
+        <button class="btn qr" onclick="startQrLogin('baidu')">百度扫码登录</button>
+        <button class="btn" onclick="savePanCreds()">手动保存</button>
+        <button class="btn sec" onclick="checkAccount('baidu')">验证账号</button>
+      </div>
+      <div class="qr-box" id="qr-baidu">
+        <img id="qr-img-baidu" alt="百度网盘登录二维码">
+        <div class="qr-status" id="qr-msg-baidu"></div>
+        <div class="row" style="justify-content:center">
+          <button class="btn sec sm" onclick="cancelQrLogin('baidu')">取消扫码</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bilibili -->
+    <div class="card">
+      <h2>Bilibili 大会员 <span class="pill" id="bili-check-tag">未验证</span></h2>
+      <p class="tip">点击「B站扫码登录」，使用哔哩哔哩 App 扫一扫确认，自动保存 SESSDATA 解锁 4K / 大会员番剧。</p>
+      <textarea id="bili-cookie" placeholder="可扫码自动填充，也可手动粘贴 B站 Cookie"></textarea>
+      <div class="row">
+        <button class="btn qr" onclick="startQrLogin('bilibili')">B站扫码登录</button>
+        <button class="btn" onclick="saveBili()">手动保存</button>
+        <button class="btn sec" onclick="checkAccount('bilibili')">验证大会员</button>
+      </div>
+      <div class="qr-box" id="qr-bilibili">
+        <img id="qr-img-bilibili" alt="B站登录二维码">
+        <div class="qr-status" id="qr-msg-bilibili"></div>
+        <div class="row" style="justify-content:center">
+          <button class="btn sec sm" onclick="cancelQrLogin('bilibili')">取消扫码</button>
+        </div>
       </div>
     </div>
   </section>
@@ -159,8 +189,7 @@ export function renderPanelHtml(sourceName = 'MyMiraSource') {
   <section id="tab-live" class="panel">
     <div class="card">
       <h2>IPTV 直播源订阅地址（M3U / M3U8 / TXT）</h2>
-      <p class="tip">支持同时填写多条订阅链接（每行一条），自动合并去重、按分组展示，同名频道自动归类为多线路切换。</p>
-      <label>直播源 URL 列表</label>
+      <p class="tip">支持同时填写多条订阅链接（每行一条），自动合并去重、按分组展示，同名频道自动归类多线路。</p>
       <textarea id="live-url" style="min-height:120px" placeholder="https://example.com/iptv.m3u&#10;https://example.com/live.txt"></textarea>
       <div id="live-status" class="sub" style="margin-top:8px"></div>
       <div class="row">
@@ -170,35 +199,11 @@ export function renderPanelHtml(sourceName = 'MyMiraSource') {
     </div>
   </section>
 
-  <!-- 网盘分享片单 -->
-  <section id="tab-shares" class="panel">
-    <div class="card">
-      <h2>收藏百度 / 夸克网盘分享合集</h2>
-      <p class="tip">添加常用网盘分享链接到「我的网盘片单」站点，支持分类与搜索，点开自动列出视频并播放。</p>
-      <div class="grid">
-        <div><label>影片/合集名称</label><input id="sh-name" placeholder="例如: 沙丘2 4K HDR"></div>
-        <div><label>分类</label><input id="sh-cat" placeholder="例如: 电影 / 剧集 / 4K收藏" value="4K收藏"></div>
-      </div>
-      <div class="grid">
-        <div><label>网盘分享链接（百度 / 夸克）</label><input id="sh-url" placeholder="https://pan.quark.cn/s/... 或 https://pan.baidu.com/s/..."></div>
-        <div><label>提取码（可选）</label><input id="sh-pwd" placeholder="无密码或链接已含 pwd 可留空"></div>
-      </div>
-      <div class="grid">
-        <div><label>封面图 URL（可选）</label><input id="sh-pic" placeholder="https://..."></div>
-        <div><label>备注（可选）</label><input id="sh-remarks" placeholder="例如: 4K 原画 / 全24集"></div>
-      </div>
-      <div class="row">
-        <button class="btn" onclick="addPanShare()">添加到片单</button>
-      </div>
-      <div id="share-list" style="margin-top:14px"></div>
-    </div>
-  </section>
-
   <!-- 站点开关与排序 -->
   <section id="tab-sites" class="panel">
     <div class="card">
       <h2>站点开关与首页排序</h2>
-      <p class="tip">调整各个站点在 MiraPlay 中的展示顺序或关闭不需要的站点。</p>
+      <p class="tip">控制哪些站点出现在 MiraPlay 首页及它们的顺序。</p>
       <div id="site-list"></div>
       <div class="row">
         <button class="btn" onclick="saveSiteOrder()">保存排序设置</button>
@@ -211,7 +216,7 @@ export function renderPanelHtml(sourceName = 'MyMiraSource') {
   <section id="tab-cms" class="panel">
     <div class="card">
       <h2>扩展 AppleCMS 采集站（可选）</h2>
-      <p class="tip">平时专注 B站 + 百度/夸克 + IPTV 无需配置；如临时需要，可随时在此添加标准 JSON 采集接口。</p>
+      <p class="tip">如临时需要额外采集源，可随时在此添加标准 JSON 接口。</p>
       <div class="grid">
         <div><label>站点标识 (英文/数字)</label><input id="cms-key" placeholder="例如: my_vod"></div>
         <div><label>站点名称</label><input id="cms-name" placeholder="例如: 极速资源"></div>
@@ -226,23 +231,23 @@ export function renderPanelHtml(sourceName = 'MyMiraSource') {
     </div>
   </section>
 
-  <!-- 备份与调试 -->
+  <!-- 备份与日志 -->
   <section id="tab-backup" class="panel">
     <div class="card">
+      <h2>最近请求与错误日志</h2>
+      <div class="row" style="margin:0 0 10px">
+        <button class="btn sec sm" onclick="loadLogs()">刷新日志</button>
+      </div>
+      <pre id="logs-preview" class="code">加载中...</pre>
+    </div>
+    <div class="card">
       <h2>整份配置导出与导入</h2>
-      <p class="tip">换设备时一键复制导出全部 Cookie、IPTV 订阅与片单，粘贴导入即可恢复。</p>
-      <textarea id="profile-json" style="min-height:190px"></textarea>
+      <p class="tip">换设备时一键复制导出全部 Cookie 与 IPTV 订阅，粘贴导入即可恢复。</p>
+      <textarea id="profile-json" style="min-height:170px"></textarea>
       <div class="row">
         <button class="btn sec" onclick="loadProfileJson()">刷新配置 JSON</button>
         <button class="btn" onclick="importProfileJson()">导入并覆盖</button>
       </div>
-    </div>
-    <div class="card">
-      <h2>最近请求日志（排查搜索与播放问题）</h2>
-      <div class="row" style="margin:0 0 10px">
-        <button class="btn sec sm" onclick="loadLogs()">刷新请求日志</button>
-      </div>
-      <pre id="logs-preview" class="code">加载中...</pre>
     </div>
     <div class="card">
       <h2>当前 /config 输出预览</h2>
@@ -253,7 +258,8 @@ export function renderPanelHtml(sourceName = 'MyMiraSource') {
 <div id="toast" class="toast"></div>
 
 <script>
-let state = { sites: [], cms: [], shares: [] };
+let state = { sites: [], cms: [] };
+const qrTasks = {};
 
 function toast(msg, isErr = false) {
   const el = document.getElementById('toast');
@@ -289,44 +295,114 @@ document.querySelectorAll('.tab').forEach((btn) => {
 
 async function loadAll() {
   try {
-    const [st, biliRes, panRes, liveRes, sharesRes, sitesRes, cmsRes, ssRes] = await Promise.all([
+    const [st, biliRes, panRes, liveRes, sitesRes, cmsRes, ssRes] = await Promise.all([
       api('/website/api/status'),
       api('/website/api/bilibili'),
       api('/website/api/pan/credentials'),
       api('/website/api/livetovod/url'),
-      api('/website/api/pan/shares'),
       api('/website/api/sites'),
       api('/website/api/cms'),
       api('/website/api/search-sites'),
     ]);
 
-    document.getElementById('ss-pansou').value = ssRes.data?.pansouUrl || '';
-
-    document.getElementById('st-bili').textContent = st.data.configured.bilibili ? '已配置' : '未配置';
-    document.getElementById('st-baidu').textContent = st.data.configured.baidu ? '已配置' : '未配置';
-    document.getElementById('st-quark').textContent = st.data.configured.quark ? '已配置' : '未配置';
+    document.getElementById('st-quark').textContent = st.data.configured.quark ? '已登录' : '未配置';
+    document.getElementById('st-baidu').textContent = st.data.configured.baidu ? '已登录' : '未配置';
+    document.getElementById('st-bili').textContent = st.data.configured.bilibili ? '已登录' : '未配置';
     document.getElementById('st-live').textContent = st.data.live.channelCount;
 
+    document.getElementById('ss-pansou').value = ssRes.data?.pansouUrl || '';
     document.getElementById('bili-cookie').value = biliRes.data?.cookie || '';
     const p = panRes.data || {};
     document.getElementById('pan-baidu').value = p.baidu?.cookie || '';
-    document.getElementById('pan-baidu-root').value = p.baidu?.rootPath || '/';
     document.getElementById('pan-baidu-temp').value = p.baidu?.tempDirPath || '/MiraPlay_Temp';
     document.getElementById('pan-quark').value = p.quark?.cookie || '';
-    document.getElementById('pan-quark-root').value = p.quark?.rootFid || '0';
     document.getElementById('pan-quark-temp').value = p.quark?.tempDirName || 'MiraPlay_Temp';
 
     document.getElementById('live-url').value = liveRes.data || '';
     renderLiveStatus(st.data.live);
 
-    state.shares = sharesRes.data || [];
     state.sites = sitesRes.data || [];
     state.cms = cmsRes.data || [];
-
-    renderShares();
     renderSites();
     renderCms();
   } catch (e) { toast(e.message, true); }
+}
+
+// ==================== 扫码登录流程 ====================
+async function startQrLogin(provider) {
+  await cancelQrLogin(provider, true);
+  const box = document.getElementById('qr-' + provider);
+  const img = document.getElementById('qr-img-' + provider);
+  const msg = document.getElementById('qr-msg-' + provider);
+  box.classList.add('show');
+  img.removeAttribute('src');
+  msg.textContent = '正在生成官方二维码...';
+
+  try {
+    const res = await api('/website/api/login/start', {
+      method: 'POST',
+      body: JSON.stringify({ provider }),
+    });
+    const d = res.data;
+    img.src = d.qrImage;
+    msg.textContent = d.msg || '请扫码确认登录';
+
+    const taskId = d.taskId;
+    const pollOnce = async () => {
+      if (!qrTasks[provider] || qrTasks[provider].taskId !== taskId) return;
+      try {
+        const pr = await fetch('/website/api/login/poll', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ provider, taskId }),
+        });
+        const pd = await pr.json();
+        if (!qrTasks[provider] || qrTasks[provider].taskId !== taskId) return;
+
+        if (pd.status === 'success') {
+          delete qrTasks[provider];
+          box.classList.remove('show');
+          toast(pd.msg || '扫码登录成功，Cookie 已自动保存');
+          await loadAll();
+          checkAccount(provider);
+          return;
+        }
+        if (pd.terminal) {
+          delete qrTasks[provider];
+          msg.textContent = pd.msg || '二维码已失效，请重新点击扫码登录';
+          toast(pd.msg || '扫码失败', true);
+          return;
+        }
+        msg.textContent = pd.msg || '等待扫码确认...';
+        qrTasks[provider].timer = setTimeout(pollOnce, 2200);
+      } catch (err) {
+        if (qrTasks[provider] && qrTasks[provider].taskId === taskId) {
+          qrTasks[provider].timer = setTimeout(pollOnce, 2800);
+        }
+      }
+    };
+
+    qrTasks[provider] = { taskId, timer: setTimeout(pollOnce, 2000) };
+  } catch (e) {
+    box.classList.remove('show');
+    toast(e.message, true);
+  }
+}
+
+async function cancelQrLogin(provider, silent = false) {
+  const cur = qrTasks[provider];
+  if (cur) {
+    clearTimeout(cur.timer);
+    delete qrTasks[provider];
+    fetch('/website/api/login/cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ taskId: cur.taskId }),
+    }).catch(() => {});
+  }
+  const box = document.getElementById('qr-' + provider);
+  if (box) box.classList.remove('show');
+  if (!silent && cur) toast('已取消扫码登录');
 }
 
 async function saveBili() {
@@ -347,17 +423,15 @@ async function savePanCreds() {
       body: JSON.stringify({
         baidu: {
           cookie: document.getElementById('pan-baidu').value.trim(),
-          rootPath: document.getElementById('pan-baidu-root').value.trim() || '/',
           tempDirPath: document.getElementById('pan-baidu-temp').value.trim() || '/MiraPlay_Temp',
         },
         quark: {
           cookie: document.getElementById('pan-quark').value.trim(),
-          rootFid: document.getElementById('pan-quark-root').value.trim() || '0',
           tempDirName: document.getElementById('pan-quark-temp').value.trim() || 'MiraPlay_Temp',
         },
       }),
     });
-    toast('百度与夸克网盘配置已保存');
+    toast('网盘凭证已保存');
     loadAll();
   } catch (e) { toast(e.message, true); }
 }
@@ -365,6 +439,7 @@ async function savePanCreds() {
 async function checkAccount(type) {
   const tagMap = { bilibili: 'bili-check-tag', baidu: 'baidu-check-tag', quark: 'quark-check-tag' };
   const tag = document.getElementById(tagMap[type]);
+  if (!tag) return;
   tag.textContent = '验证中...';
   tag.className = 'pill';
   try {
@@ -379,6 +454,47 @@ async function checkAccount(type) {
     toast('验证通过：' + label);
   } catch (e) {
     tag.textContent = '验证失败';
+    toast(e.message, true);
+  }
+}
+
+async function saveSearchSites() {
+  try {
+    await api('/website/api/search-sites', {
+      method: 'PUT',
+      body: JSON.stringify({ pansouUrl: document.getElementById('ss-pansou').value.trim() }),
+    });
+    toast('PanSou 地址已保存');
+  } catch (e) { toast(e.message, true); }
+}
+
+async function checkPanSou() {
+  const tag = document.getElementById('pansou-check-tag');
+  tag.textContent = '检测中...';
+  tag.className = 'pill';
+  try {
+    const res = await api('/website/api/check/pansou', { method: 'POST', body: '{}' });
+    const d = res.data || {};
+    const label = d.channelsCount + ' 频道 · ' + d.pluginsCount + ' 插件 · ' + d.ms + 'ms';
+    tag.textContent = label;
+    tag.className = 'pill ok';
+    toast('PanSou 连通正常：' + label);
+  } catch (e) {
+    tag.textContent = '连接失败';
+    toast(e.message, true);
+  }
+}
+
+async function testPanSouSearch() {
+  const out = document.getElementById('pansou-test-out');
+  out.textContent = '正在向 PanSou 搜索「沙丘」...';
+  try {
+    const res = await api('/website/api/test/pansou-search', { method: 'POST', body: JSON.stringify({ kw: '沙丘' }) });
+    const d = res.data || {};
+    out.textContent = '搜索成功 (' + d.ms + 'ms)：夸克 ' + d.quarkCount + ' 条，百度 ' + d.baiduCount + ' 条';
+    toast('搜片成功：夸克 ' + d.quarkCount + ' 条 · 百度 ' + d.baiduCount + ' 条');
+  } catch (e) {
+    out.textContent = '搜索失败：' + e.message;
     toast(e.message, true);
   }
 }
@@ -413,50 +529,6 @@ async function reloadLive() {
   } catch (e) { toast(e.message, true); }
 }
 
-function renderShares() {
-  const box = document.getElementById('share-list');
-  box.innerHTML = state.shares.map((s, idx) => \`
-    <div class="item">
-      <div class="item-info">
-        <div class="item-title">\${escapeHtml(s.name)} <span class="pill">\${escapeHtml(s.category || '默认收藏')}</span></div>
-        <div class="item-sub">\${escapeHtml(s.url)}</div>
-      </div>
-      <button class="btn danger sm" onclick="deleteShare(\${idx})">删除</button>
-    </div>\`).join('') || '<div class="sub">暂未添加网盘片单</div>';
-}
-
-async function addPanShare() {
-  const name = document.getElementById('sh-name').value.trim();
-  const url = document.getElementById('sh-url').value.trim();
-  if (!name || !url) return toast('请填写名称和网盘分享链接', true);
-  const next = [...state.shares, {
-    id: 'pan_' + Date.now(),
-    name,
-    category: document.getElementById('sh-cat').value.trim() || '4K收藏',
-    url,
-    pwd: document.getElementById('sh-pwd').value.trim(),
-    pic: document.getElementById('sh-pic').value.trim(),
-    remarks: document.getElementById('sh-remarks').value.trim(),
-  }];
-  try {
-    await api('/website/api/pan/shares', { method: 'PUT', body: JSON.stringify({ list: next }) });
-    document.getElementById('sh-name').value = '';
-    document.getElementById('sh-url').value = '';
-    document.getElementById('sh-pwd').value = '';
-    toast('已添加到网盘片单');
-    loadAll();
-  } catch (e) { toast(e.message, true); }
-}
-
-async function deleteShare(idx) {
-  const next = state.shares.filter((_, i) => i !== idx);
-  try {
-    await api('/website/api/pan/shares', { method: 'PUT', body: JSON.stringify({ list: next }) });
-    toast('已删除');
-    loadAll();
-  } catch (e) { toast(e.message, true); }
-}
-
 function renderSites() {
   const box = document.getElementById('site-list');
   box.innerHTML = state.sites.map((s, idx) => \`
@@ -483,35 +555,6 @@ function moveSite(idx, dir) {
   state.sites[idx] = state.sites[next];
   state.sites[next] = tmp;
   renderSites();
-}
-
-async function saveSearchSites() {
-  try {
-    await api('/website/api/search-sites', {
-      method: 'PUT',
-      body: JSON.stringify({
-        pansouUrl: document.getElementById('ss-pansou').value.trim(),
-      }),
-    });
-    toast('PanSou 地址已保存并立即生效');
-  } catch (e) { toast(e.message, true); }
-}
-
-async function checkPanSou() {
-  const tag = document.getElementById('pansou-check-tag');
-  tag.textContent = '检测中...';
-  tag.className = 'pill';
-  try {
-    const res = await api('/website/api/check/pansou', { method: 'POST', body: '{}' });
-    const d = res.data || {};
-    const label = d.channelsCount + ' 频道 · ' + d.pluginsCount + ' 插件 · ' + d.ms + 'ms';
-    tag.textContent = label;
-    tag.className = 'pill ok';
-    toast('PanSou 连通正常：' + label);
-  } catch (e) {
-    tag.textContent = '连接失败';
-    toast(e.message, true);
-  }
 }
 
 async function saveSiteOrder() {
@@ -577,23 +620,6 @@ async function testCmsForm() {
   } catch (e) { toast(e.message, true); }
 }
 
-async function testPanSouSearch() {
-  const out = document.getElementById('pansou-test-out');
-  out.textContent = '正在向 PanSou 搜索「沙丘」...';
-  try {
-    const res = await api('/website/api/test/pansou-search', {
-      method: 'POST',
-      body: JSON.stringify({ kw: '沙丘' }),
-    });
-    const d = res.data || {};
-    out.textContent = '搜索成功 (' + d.ms + 'ms)：夸克 ' + d.quarkCount + ' 条，百度 ' + d.baiduCount + ' 条';
-    toast('搜片成功：夸克 ' + d.quarkCount + ' 条 · 百度 ' + d.baiduCount + ' 条');
-  } catch (e) {
-    out.textContent = '搜索失败：' + e.message;
-    toast(e.message, true);
-  }
-}
-
 async function loadLogs() {
   try {
     const res = await api('/website/api/logs');
@@ -614,7 +640,7 @@ async function importProfileJson() {
     await api('/website/api/profile', { method: 'PUT', body: JSON.stringify(parsed) });
     toast('配置已导入');
     loadAll();
-  } catch (e) { toast(e.message, true); }
+  } catch (e) { toast('导入失败：' + e.message, true); }
 }
 
 async function loadConfigPreview() {

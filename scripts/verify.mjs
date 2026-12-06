@@ -144,16 +144,15 @@ async function run() {
       'nodejs_pansouquark',
       'nodejs_pansoubaidu',
       'nodejs_bilibili',
-      'nodejs_myquark',
-      'nodejs_mybaidu',
-      'nodejs_panlist',
       'nodejs_livetovod',
       'nodejs_push',
     ]) {
       assert.ok(keys.includes(requiredKey), `缺少内置站点: ${requiredKey}`);
     }
-    assert.ok(!keys.includes('nodejs_labi4k'), '不应再包含已移除的蜡笔4K站点');
-    console.log('✓ /config 完整站点列表:', keys.join(', '));
+    for (const removedKey of ['nodejs_labi4k', 'nodejs_myquark', 'nodejs_mybaidu', 'nodejs_panlist']) {
+      assert.ok(!keys.includes(removedKey), `不应再包含已移除站点: ${removedKey}`);
+    }
+    console.log('✓ /config 精简 7 站点列表:', keys.join(', '));
 
     // 3.6 验证夸克与百度双盘搜并发合并去重 + 画质排序 + PanSou 健康检查
     const [qRes, bRes] = await Promise.all([
@@ -192,19 +191,12 @@ async function run() {
     assert.ok(biliHome.class.some((c) => c.type_id === 'pgc_1'));
     console.log('✓ Bilibili 站点分类结构通过');
 
-    // 5. 验证我的夸克 & 我的百度
-    const quarkCat = await fetchJson(`${base}/spider/myquark/3/category`, {
-      method: 'POST',
-      body: JSON.stringify({ id: '0', page: 1 }),
-    });
-    assert.equal(quarkCat.list.length, 1);
-
-    const baiduCat = await fetchJson(`${base}/spider/mybaidu/3/category`, {
-      method: 'POST',
-      body: JSON.stringify({ id: '/', page: 1 }),
-    });
-    assert.equal(baiduCat.list.length, 1);
-    console.log('✓ 我的夸克网盘 & 我的百度网盘路由校验通过');
+    // 5. 验证 /website 页面包含三端扫码登录按钮
+    const webRes = await fetch(`${base}/website`);
+    assert.equal(webRes.status, 200);
+    const webHtml = await webRes.text();
+    assert.ok(webHtml.includes('夸克扫码登录') && webHtml.includes('百度扫码登录') && webHtml.includes('B站扫码登录'));
+    console.log('✓ /website 三端扫码登录入口校验通过');
 
     // 6. 验证 IPTV 直播源
     const liveCat = await fetchJson(`${base}/spider/livetovod/3/category`, {

@@ -25,15 +25,11 @@ export const defaultConfig = {
       cookie: '',
       // 分享转存临时目录（会自动创建并定期清理旧文件）
       tempDirPath: '/MiraPlay_Temp',
-      // 个人网盘默认起始浏览路径（例如 '/' 或 '/影视'）
-      rootPath: '/',
       maxTempFiles: 15,
     },
     quark: {
       cookie: '',
       tempDirName: 'MiraPlay_Temp',
-      // 个人网盘默认起始浏览目录 ID（'0' 表示根目录）
-      rootFid: '0',
       maxTempFiles: 15,
     },
   },

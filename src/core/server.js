@@ -7,9 +7,6 @@ import { createBaseSetSpider } from '../spiders/baseset.js';
 import { PanSouClient, createPanSouProviderSpider } from '../spiders/pansou.js';
 import { createLiveToVodSpider } from '../spiders/livetovod.js';
 import { PanManager } from '../spiders/pan/manager.js';
-import { createMyBaiduSpider } from '../spiders/mybaidu.js';
-import { createMyQuarkSpider } from '../spiders/myquark.js';
-import { createPanListSpider } from '../spiders/panlist.js';
 import { createBilibiliSpider } from '../spiders/bilibili.js';
 import { createPushSpider } from '../spiders/push.js';
 import { registerWebsiteRoutes } from '../web/routes.js';
@@ -259,9 +256,6 @@ export async function createServer(options = {}) {
     db,
     defaultCookie: mergedConfig.bilibili?.cookie || '',
   });
-  const myQuarkSpider = createMyQuarkSpider({ panManager });
-  const myBaiduSpider = createMyBaiduSpider({ panManager });
-  const panListSpider = createPanListSpider({ db, panManager });
   const liveSpider = createLiveToVodSpider({
     db,
     defaultLiveUrl: mergedConfig.liveUrl,
@@ -270,16 +264,13 @@ export async function createServer(options = {}) {
 
   const pushSpider = createPushSpider({ panManager, biliSpider });
 
-  // 按使用频率排序：豆瓣推荐首页 -> 配置中心 -> 夸克全网搜 -> 百度全网搜 -> B站 -> 个人网盘 -> 片单 -> IPTV -> 推送
+  // 精简 7 个核心站点：豆瓣首页 -> 配置中心 -> 夸克全网搜 -> 百度全网搜 -> B站大会员 -> IPTV -> 推送
   const builtinSpiders = [
     doubanSpider,
     baseSetSpider,
     panSouQuarkSpider,
     panSouBaiduSpider,
     biliSpider,
-    myQuarkSpider,
-    myBaiduSpider,
-    panListSpider,
     liveSpider,
     pushSpider,
   ];
@@ -292,7 +283,6 @@ export async function createServer(options = {}) {
   server.decorate('panSouClient', panSouClient);
   server.decorate('biliSpider', biliSpider);
   server.decorate('liveSpider', liveSpider);
-  server.decorate('panListSpider', panListSpider);
   server.decorate('pushSpider', pushSpider);
   server.decorate('builtinSpiders', builtinSpiders);
 

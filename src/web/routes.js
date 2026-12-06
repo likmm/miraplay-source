@@ -3,6 +3,7 @@ import { CmsSpider } from '../spiders/cms.js';
 import { getLanWebsiteUrl } from '../spiders/baseset.js';
 import { STORE_KEYS } from '../core/storage.js';
 import { renderPanelHtml } from './panel-html.js';
+import { QrLoginManager } from './qr-login.js';
 
 function ok(data = null, msg = 'ok') {
   return { code: 0, msg, data };
@@ -13,15 +14,17 @@ function fail(msg = 'error') {
 }
 
 /**
- * 注册 /website 可视化管理后台与 API
+ * 注册 /website 可视化管理后台与 API（含 B站 / 百度 / 夸克三端扫码登录）
  */
 export async function registerWebsiteRoutes(server) {
+  const qrLogin = new QrLoginManager(server);
+
   server.get('/website', async (_req, reply) => {
     reply.type('text/html; charset=utf-8');
     return renderPanelHtml(server.config.name);
   });
 
-  // 为「配置|中心」生成标准 PNG 二维码（手机扫码直达局域网 /website）
+  // 为「配置|中心」生成标准 PNG 二维码
   server.get('/website/api/config/qr', async (req, reply) => {
     const targetUrl = String(req.query?.url || getLanWebsiteUrl(req));
     const pngBuffer = await QRCode.toBuffer(targetUrl, {
@@ -32,6 +35,30 @@ export async function registerWebsiteRoutes(server) {
     });
     reply.type('image/png');
     return pngBuffer;
+  });
+
+  // 扫码登录接口（bilibili / baidu / quark）
+  server.post('/website/api/login/start', async (req) => {
+    try {
+      const provider = String(req.body?.provider || '').trim();
+      return await qrLogin.start(provider);
+    } catch (err) {
+      return fail(err?.message || '生成登录二维码失败');
+    }
+  });
+
+  server.post('/website/api/login/poll', async (req) => {
+    try {
+      const provider = String(req.body?.provider || '').trim();
+      const taskId = String(req.body?.taskId || '').trim();
+      return await qrLogin.poll(provider, taskId);
+    } catch (err) {
+      return { code: 1, terminal: true, status: 'error', msg: err?.message || '扫码登录失败' };
+    }
+  });
+
+  server.post('/website/api/login/cancel', async (req) => {
+    return qrLogin.cancel(String(req.body?.taskId || ''));
   });
 
   // 自建 PanSou 地址配置与连通性测试
@@ -88,7 +115,6 @@ export async function registerWebsiteRoutes(server) {
     const allSites = await server.getSiteEntries({ includeDisabled: true });
     const enabledSites = allSites.filter((s) => s.enable !== false);
     const liveStatus = await server.liveSpider.getStatus(false);
-    const panShares = await server.panListSpider.listShares();
     const panCreds = await server.panManager.getCredentials();
     const biliCookie = await server.db.get(
       STORE_KEYS.BILIBILI_COOKIE,
@@ -100,7 +126,6 @@ export async function registerWebsiteRoutes(server) {
       totalSites: allSites.length,
       enabledSites: enabledSites.length,
       live: liveStatus,
-      panShareCount: panShares.length,
       configured: {
         bilibili: Boolean(String(biliCookie || '').trim()),
         baidu: Boolean(String(panCreds?.baidu?.cookie || '').trim()),
@@ -178,17 +203,6 @@ export async function registerWebsiteRoutes(server) {
     } catch (err) {
       return fail(err?.message || '夸克网盘验证失败');
     }
-  });
-
-  // 个人网盘分享片单
-  server.get('/website/api/pan/shares', async () => {
-    return ok(await server.panListSpider.listShares());
-  });
-
-  server.put('/website/api/pan/shares', async (req) => {
-    const list = Array.isArray(req.body?.list) ? req.body.list : [];
-    await server.db.set(STORE_KEYS.PAN_SHARES, list);
-    return ok(await server.panListSpider.listShares(), '网盘片单已保存');
   });
 
   // IPTV 直播源设置
