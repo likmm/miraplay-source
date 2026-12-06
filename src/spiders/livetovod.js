@@ -223,8 +223,7 @@ export function createLiveToVodSpider({ db, defaultLiveUrl = '' } = {}) {
       filterable: 0,
     },
 
-    async getStatus(force = false) {
-      await ensureLoaded(force);
+    getCachedStatus() {
       return {
         url: cache.urlKey,
         groupCount: cache.groups.length,
@@ -232,6 +231,11 @@ export function createLiveToVodSpider({ db, defaultLiveUrl = '' } = {}) {
         loadedAt: cache.loadedAt,
         errors: cache.errors,
       };
+    },
+
+    async getStatus(force = false) {
+      await ensureLoaded(force);
+      return this.getCachedStatus();
     },
 
     async init() {

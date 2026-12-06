@@ -97,7 +97,7 @@ async function run() {
   const tempNodePath = await fs.mkdtemp(path.join(os.tmpdir(), 'catpaw-nodepath-'));
   process.env.NODE_PATH = tempNodePath;
   process.env.PANSOU_SKIP_ALIVE_CHECK = '1';
-  delete process.env.PORT;
+  process.env.PORT = '0';
   delete process.env.DEV_HTTP_PORT;
 
   let capturedPort = 0;

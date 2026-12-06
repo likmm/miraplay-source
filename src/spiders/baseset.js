@@ -47,6 +47,9 @@ export function detectLanIp() {
 }
 
 function getServerPort(req) {
+  const hostHeader = String(req?.headers?.host || '');
+  const hostPortMatch = hostHeader.match(/:(\d+)$/);
+  if (hostPortMatch) return Number(hostPortMatch[1]);
   return (
     req?.server?.server?.address?.()?.port ||
     req?.server?.address?.()?.port ||

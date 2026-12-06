@@ -5,16 +5,14 @@ import { request } from './core/http.js';
 let serverInstance = null;
 
 function timeoutForDartAction(action) {
-  if (action === 'queryProfile') return 1500;
+  if (action === 'queryProfile') return 1200;
   if (action === 'saveProfile') return 3000;
-  return 10000;
+  if (action === 'openInternalWebview') return 2500;
+  return 8000;
 }
 
-async function sendToDart(payload, inReq) {
+async function sendToDart(payload) {
   try {
-    if (payload && typeof payload === 'object' && !payload.prefix && inReq?.server?.prefix) {
-      payload.prefix = inReq.server.prefix;
-    }
     const port =
       typeof globalThis.catDartServerPort === 'function'
         ? globalThis.catDartServerPort()
@@ -79,13 +77,13 @@ export async function start(config = defaultConfig) {
     return addr;
   };
 
-  // App 内置运行监听 0.0.0.0:0（本机通过 127.0.0.1 访问，同时支持电视端局域网手机扫码打开 /website）；
-  // 本地独立调试默认监听 0.0.0.0:9988。
+  // 对齐 MiraPlay 实测行为：统一优先监听 9988（占用时自动顺延 9989+），
+  // 确保本机 127.0.0.1:9988/website 与局域网扫码端口稳定可预测。
   const host = process.env.HOST || '0.0.0.0';
   const rawPort = process.env.DEV_HTTP_PORT ?? process.env.PORT;
   const port = rawPort !== undefined && rawPort !== ''
     ? Number(rawPort)
-    : (isEmbeddedApp ? 0 : 9988);
+    : 9988;
 
   await listenWithFallback(serverInstance, port, host);
   return serverInstance;

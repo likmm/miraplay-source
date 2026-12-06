@@ -114,7 +114,8 @@ export async function registerWebsiteRoutes(server) {
   server.get('/website/api/status', async () => {
     const allSites = await server.getSiteEntries({ includeDisabled: true });
     const enabledSites = allSites.filter((s) => s.enable !== false);
-    const liveStatus = await server.liveSpider.getStatus(false);
+    // 仅读内存缓存状态，不发外网请求，确保 /website 秒开不卡顿
+    const liveStatus = server.liveSpider.getCachedStatus();
     const panCreds = await server.panManager.getCredentials();
     const biliCookie = await server.db.get(
       STORE_KEYS.BILIBILI_COOKIE,
