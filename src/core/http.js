@@ -66,6 +66,17 @@ export async function request(url, options = {}) {
     } catch {
       return { status: res.status, headers: res.headers, data: text };
     }
+  } catch (err) {
+    // 展开 Node 原生 fetch 隐藏在 err.cause 中的真实网络错误码（如 ECONNREFUSED / EHOSTUNREACH / EPERM）
+    if (err && err.cause) {
+      const code = err.cause.code || '';
+      const msg = err.cause.message || String(err.cause);
+      const detail = [code, msg].filter(Boolean).join(' ');
+      if (detail && !String(err.message || '').includes(detail)) {
+        err.message = `${err.message || 'fetch failed'} (${detail}) [${url}]`;
+      }
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
   }

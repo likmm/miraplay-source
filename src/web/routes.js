@@ -70,16 +70,17 @@ export async function registerWebsiteRoutes(server) {
   });
 
   server.put('/website/api/search-sites', async (req) => {
-    const next = {
-      pansouUrl: String(req.body?.pansouUrl || '').trim().replace(/\/+$/, ''),
-    };
+    const raw = String(req.body?.pansouUrl || '').trim().replace(/\/+$/, '');
+    const normalized = raw ? (/^https?:\/\//i.test(raw) ? raw : `http://${raw}`) : '';
+    const next = { pansouUrl: normalized };
     await server.db.set(STORE_KEYS.SEARCH_SITES, next);
     return ok(next, 'PanSou 地址已保存');
   });
 
-  server.post('/website/api/check/pansou', async () => {
+  server.post('/website/api/check/pansou', async (req) => {
     try {
-      return ok(await server.panSouClient.checkHealth(), 'PanSou 连通正常');
+      const overrideUrl = String(req.body?.pansouUrl || '').trim();
+      return ok(await server.panSouClient.checkHealth(overrideUrl), 'PanSou 连通正常');
     } catch (err) {
       return fail(err?.message || 'PanSou 连接失败');
     }

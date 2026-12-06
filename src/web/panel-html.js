@@ -470,17 +470,25 @@ async function saveSearchSites() {
 
 async function checkPanSou() {
   const tag = document.getElementById('pansou-check-tag');
+  const out = document.getElementById('pansou-test-out');
+  const inputUrl = document.getElementById('ss-pansou').value.trim();
   tag.textContent = '检测中...';
   tag.className = 'pill';
+  out.textContent = '正在探测 ' + (inputUrl || 'http://10.10.10.80:8080') + '/api/health ...';
   try {
-    const res = await api('/website/api/check/pansou', { method: 'POST', body: '{}' });
+    const res = await api('/website/api/check/pansou', {
+      method: 'POST',
+      body: JSON.stringify({ pansouUrl: inputUrl }),
+    });
     const d = res.data || {};
     const label = d.channelsCount + ' 频道 · ' + d.pluginsCount + ' 插件 · ' + d.ms + 'ms';
     tag.textContent = label;
     tag.className = 'pill ok';
+    out.textContent = '已连通：' + d.url + '（' + label + '）';
     toast('PanSou 连通正常：' + label);
   } catch (e) {
     tag.textContent = '连接失败';
+    out.textContent = '连接失败原因：' + e.message;
     toast(e.message, true);
   }
 }

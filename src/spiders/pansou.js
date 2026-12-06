@@ -229,12 +229,16 @@ export class PanSouClient {
     return this.metaMap.get(url) || null;
   }
 
+  normalizeBaseUrl(raw) {
+    const str = String(raw || '').trim().replace(/\/+$/, '');
+    if (!str) return '';
+    return /^https?:\/\//i.test(str) ? str : `http://${str}`;
+  }
+
   async getBaseUrl() {
     const custom = await this.db?.get?.(STORE_KEYS.SEARCH_SITES, null);
-    const raw = String(custom?.pansouUrl || this.defaultBaseUrl || DEFAULT_PANSOU_URL)
-      .trim()
-      .replace(/\/+$/, '');
-    return raw || DEFAULT_PANSOU_URL;
+    const url = this.normalizeBaseUrl(custom?.pansouUrl || this.defaultBaseUrl || DEFAULT_PANSOU_URL);
+    return url || DEFAULT_PANSOU_URL;
   }
 
   async lookupDoubanPosters(keyword) {
@@ -275,12 +279,12 @@ export class PanSouClient {
     }
   }
 
-  async checkHealth() {
-    const base = await this.getBaseUrl();
+  async checkHealth(overrideUrl = '') {
+    const base = this.normalizeBaseUrl(overrideUrl) || (await this.getBaseUrl());
     const started = Date.now();
     const res = await request(`${base}/api/health`, {
       headers: { 'User-Agent': PANSOU_UA },
-      timeout: 5000,
+      timeout: 6000,
       responseType: 'json',
     });
     const d = res.data || {};
