@@ -168,7 +168,19 @@ async function run() {
     const psCheck = await fetchJson(`${base}/website/api/check/pansou`, { method: 'POST', body: '{}' });
     assert.equal(psCheck.data.channelsCount, 111);
     assert.equal(psCheck.data.pluginsCount, 68);
-    console.log('✓ 夸克/百度双盘搜（并发合并、标题清洗、画质排序、健康检测）验证通过');
+    // 验证验活模式开关的读取与保存
+    const ssGet = await fetchJson(`${base}/website/api/search-sites`);
+    assert.equal(ssGet.data.verifyMode, 'fast', '默认应为快速验活 fast');
+    const ssPut = await fetchJson(`${base}/website/api/search-sites`, {
+      method: 'PUT',
+      body: JSON.stringify({ pansouUrl: mock.baseUrl, verifyMode: 'deep' }),
+    });
+    assert.equal(ssPut.data.verifyMode, 'deep', '应支持切换为深度验活 deep');
+    await fetchJson(`${base}/website/api/search-sites`, {
+      method: 'PUT',
+      body: JSON.stringify({ pansouUrl: mock.baseUrl, verifyMode: 'fast' }),
+    });
+    console.log('✓ 夸克/百度双盘搜（并发合并、标题清洗、画质排序、健康检测、验活模式切换）验证通过');
 
     // 3.5 验证「配置|中心」(baseset) 首页、二维码 PNG 和 detail
     const baseHome = await fetchJson(`${base}/spider/baseset/3/home`, { method: 'POST', body: '{}' });

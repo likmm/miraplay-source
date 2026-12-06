@@ -247,6 +247,7 @@ export async function createServer(options = {}) {
     db,
     panManager,
     defaultBaseUrl: mergedConfig.searchSites?.pansouUrl,
+    defaultVerifyMode: mergedConfig.searchSites?.verifyMode,
   });
   const panSouQuarkSpider = createPanSouProviderSpider({
     provider: 'quark',

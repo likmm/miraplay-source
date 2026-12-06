@@ -1,6 +1,7 @@
 import QRCode from 'qrcode';
 import { CmsSpider } from '../spiders/cms.js';
 import { getLanWebsiteUrl } from '../spiders/baseset.js';
+import { normalizeVerifyMode } from '../spiders/pansou.js';
 import { STORE_KEYS } from '../core/storage.js';
 import { renderPanelHtml } from './panel-html.js';
 import { QrLoginManager } from './qr-login.js';
@@ -61,20 +62,25 @@ export async function registerWebsiteRoutes(server) {
     return qrLogin.cancel(String(req.body?.taskId || ''));
   });
 
-  // 自建 PanSou 地址配置与连通性测试
+  // 自建 PanSou 地址、验活模式配置与连通性测试
   server.get('/website/api/search-sites', async () => {
-    const saved = await server.db.get(STORE_KEYS.SEARCH_SITES, {});
-    return ok({
-      pansouUrl: saved?.pansouUrl || server.config.searchSites?.pansouUrl || 'http://10.10.10.80:8080',
-    });
+    const settings = await server.panSouClient.getSettings();
+    return ok(settings);
   });
 
   server.put('/website/api/search-sites', async (req) => {
-    const raw = String(req.body?.pansouUrl || '').trim().replace(/\/+$/, '');
+    const prev = await server.db.get(STORE_KEYS.SEARCH_SITES, {});
+    const hasUrl = req.body && Object.prototype.hasOwnProperty.call(req.body, 'pansouUrl');
+    const raw = hasUrl ? String(req.body?.pansouUrl || '').trim().replace(/\/+$/, '') : String(prev?.pansouUrl || '').trim();
     const normalized = raw ? (/^https?:\/\//i.test(raw) ? raw : `http://${raw}`) : '';
-    const next = { pansouUrl: normalized };
+    const verifyMode = normalizeVerifyMode(
+      req.body?.verifyMode,
+      normalizeVerifyMode(prev?.verifyMode, server.config.searchSites?.verifyMode || 'fast'),
+    );
+    const next = { pansouUrl: normalized, verifyMode };
     await server.db.set(STORE_KEYS.SEARCH_SITES, next);
-    return ok(next, 'PanSou 地址已保存');
+    server.panSouClient.clearSearchCache();
+    return ok(await server.panSouClient.getSettings(), 'PanSou 搜索设置已保存');
   });
 
   server.post('/website/api/check/pansou', async (req) => {
@@ -93,9 +99,14 @@ export async function registerWebsiteRoutes(server) {
       const both = await server.panSouClient.searchBoth(kw);
       return ok({
         kw,
+        mode: both.mode,
         ms: Date.now() - started,
         quarkCount: both.quark.length,
         baiduCount: both.baidu.length,
+        quarkRaw: both.quarkRaw,
+        baiduRaw: both.baiduRaw,
+        quarkScanned: both.quarkScanned,
+        baiduScanned: both.baiduScanned,
         quarkSample: both.quark.slice(0, 3).map((x) => x.vod_name),
         baiduSample: both.baidu.slice(0, 3).map((x) => x.vod_name),
       });

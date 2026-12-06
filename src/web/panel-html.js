@@ -49,8 +49,8 @@ export function renderPanelHtml(sourceName = 'MyMiraSource') {
   .stat .k { color: var(--muted); font-size: 12px; }
   .stat .v { font-size: 18px; font-weight: 700; margin-top: 2px; }
   label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
-  input, textarea { width: 100%; background: #10161d; border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 9px 11px; font: inherit; outline: none; }
-  input:focus, textarea:focus { border-color: rgba(74,222,128,.55); }
+  input, textarea, select { width: 100%; background: #10161d; border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 9px 11px; font: inherit; outline: none; }
+  input:focus, textarea:focus, select:focus { border-color: rgba(74,222,128,.55); }
   textarea { min-height: 74px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
   .btn { background: var(--accent); color: #082010; border: none; border-radius: 8px; padding: 8px 14px; font-weight: 600; cursor: pointer; font-size: 13px; }
@@ -113,10 +113,17 @@ export function renderPanelHtml(sourceName = 'MyMiraSource') {
     <!-- PanSou -->
     <div class="card">
       <h2>自建 PanSou 搜索引擎 <span class="pill" id="pansou-check-tag">未检测</span></h2>
-      <p class="tip">驱动「夸克|全网搜」与「百度|全网搜」，默认直连 <code>http://10.10.10.80:8080</code>。</p>
+      <p class="tip">驱动「夸克|全网搜」与「百度|全网搜」，默认直连 <code>http://10.10.10.80:8080</code>，按页验活每页返回 12 条有效结果。</p>
+      <label>PanSou 服务地址</label>
       <input id="ss-pansou" placeholder="http://10.10.10.80:8080">
+      <label>失效链接过滤模式（夸克 & 百度同步生效）</label>
+      <select id="ss-verify-mode">
+        <option value="fast">快速验活（默认推荐：过滤 404 死链 / 密码错 / 空分享 / 超时）</option>
+        <option value="deep">深度验活（更精准：额外过滤纯压缩包 / 无视频目录，稍慢 1～2 秒）</option>
+        <option value="off">关闭验活（最极速：显示全部原始搜索结果）</option>
+      </select>
       <div class="row">
-        <button class="btn" onclick="saveSearchSites()">保存地址</button>
+        <button class="btn" onclick="saveSearchSites()">保存设置</button>
         <button class="btn sec" onclick="checkPanSou()">测试连通性</button>
         <button class="btn sec" onclick="testPanSouSearch()">实测搜「沙丘」</button>
       </div>
@@ -311,6 +318,7 @@ async function loadAll() {
     document.getElementById('st-live').textContent = st.data.live.channelCount;
 
     document.getElementById('ss-pansou').value = ssRes.data?.pansouUrl || '';
+    document.getElementById('ss-verify-mode').value = ssRes.data?.verifyMode || 'fast';
     document.getElementById('bili-cookie').value = biliRes.data?.cookie || '';
     const p = panRes.data || {};
     document.getElementById('pan-baidu').value = p.baidu?.cookie || '';
@@ -462,9 +470,12 @@ async function saveSearchSites() {
   try {
     await api('/website/api/search-sites', {
       method: 'PUT',
-      body: JSON.stringify({ pansouUrl: document.getElementById('ss-pansou').value.trim() }),
+      body: JSON.stringify({
+        pansouUrl: document.getElementById('ss-pansou').value.trim(),
+        verifyMode: document.getElementById('ss-verify-mode').value,
+      }),
     });
-    toast('PanSou 地址已保存');
+    toast('PanSou 搜索设置已保存');
   } catch (e) { toast(e.message, true); }
 }
 
@@ -481,7 +492,8 @@ async function checkPanSou() {
       body: JSON.stringify({ pansouUrl: inputUrl }),
     });
     const d = res.data || {};
-    const label = d.channelsCount + ' 频道 · ' + d.pluginsCount + ' 插件 · ' + d.ms + 'ms';
+    const tgText = d.tgReachable === true ? ' · TG正常' : (d.tgReachable === false ? ' · TG未通' : '');
+    const label = d.channelsCount + ' 频道 · ' + d.pluginsCount + ' 插件' + tgText + ' · ' + d.ms + 'ms';
     tag.textContent = label;
     tag.className = 'pill ok';
     out.textContent = '已连通：' + d.url + '（' + label + '）';
@@ -495,12 +507,14 @@ async function checkPanSou() {
 
 async function testPanSouSearch() {
   const out = document.getElementById('pansou-test-out');
-  out.textContent = '正在向 PanSou 搜索「沙丘」...';
+  const modeNames = { fast: '快速验活', deep: '深度验活', off: '关闭验活' };
+  out.textContent = '正在向 PanSou 搜索「沙丘」并按当前模式验活第 1 页...';
   try {
     const res = await api('/website/api/test/pansou-search', { method: 'POST', body: JSON.stringify({ kw: '沙丘' }) });
     const d = res.data || {};
-    out.textContent = '搜索成功 (' + d.ms + 'ms)：夸克 ' + d.quarkCount + ' 条，百度 ' + d.baiduCount + ' 条';
-    toast('搜片成功：夸克 ' + d.quarkCount + ' 条 · 百度 ' + d.baiduCount + ' 条');
+    const mName = modeNames[d.mode] || d.mode || '快速验活';
+    out.textContent = '搜索成功 [' + mName + ', ' + d.ms + 'ms]：夸克第1页有效 ' + d.quarkCount + ' 条（原始 ' + (d.quarkRaw ?? d.quarkCount) + '），百度第1页有效 ' + d.baiduCount + ' 条（原始 ' + (d.baiduRaw ?? d.baiduCount) + '）';
+    toast('搜片成功：夸克有效 ' + d.quarkCount + ' 条 · 百度有效 ' + d.baiduCount + ' 条');
   } catch (e) {
     out.textContent = '搜索失败：' + e.message;
     toast(e.message, true);
