@@ -51,12 +51,35 @@ function matchFirst(text, regex) {
 }
 
 function safeJsonFromJsonp(raw) {
-  const text = String(raw || '').trim();
-  // 处理百度 JSONP 里可能出现的单引号键或多余空白
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/\\&quot;/g, '\\"')
+    .replace(/&quot;/g, '"')
+    .replace(/'/g, '"')
+    .replace(/\\\//g, '/')
+    .replace(/,\s*([}\]])/g, '$1');
   try {
-    return JSON.parse(text);
+    return JSON.parse(cleaned);
   } catch {
-    return JSON.parse(text.replace(/'/g, '"'));
+    // 正则兜底直接提取 session 关键凭证字段，避免百度 JSONP 特殊字符导致解析失败
+    const pick = (key) => {
+      const m = cleaned.match(new RegExp(`"${key}"\\s*:\\s*"([^"]+)"`, 'i'));
+      return m ? m[1] : '';
+    };
+    const bduss = pick('bduss');
+    if (bduss) {
+      return {
+        data: {
+          session: {
+            bduss,
+            stoken: pick('stoken'),
+            ptoken: pick('ptoken'),
+            ubi: pick('ubi'),
+          },
+        },
+      };
+    }
+    throw new Error('百度登录返回内容解析失败');
   }
 }
 

@@ -96,6 +96,7 @@ async function run() {
   // 2. 严格模拟 CatPawOpen / MiraPlay 宿主环境（参考 CatPawOpen nodejs/src/dev.js）
   const tempNodePath = await fs.mkdtemp(path.join(os.tmpdir(), 'catpaw-nodepath-'));
   process.env.NODE_PATH = tempNodePath;
+  process.env.PANSOU_SKIP_ALIVE_CHECK = '1';
   delete process.env.PORT;
   delete process.env.DEV_HTTP_PORT;
 

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { Readable } from 'node:stream';
 import { request } from '../core/http.js';
 import {
   detailResult,
@@ -113,9 +114,16 @@ function signWbiParams(params, mixinKey) {
   return `${query}&w_rid=${wRid}`;
 }
 
-function buildDashMpdXml({ duration = 0, video, audio }) {
+function buildSegProxyUrl(origin, rawUrl) {
+  if (!origin || !rawUrl) return rawUrl;
+  const encoded = Buffer.from(String(rawUrl), 'utf8').toString('base64url');
+  return `${origin}/spider/bilibili/3/proxy/seg/${encoded}.m4s`;
+}
+
+function buildDashMpdXml({ duration = 0, video, audio, origin = '' }) {
   const durStr = `PT${Math.max(1, Number(duration || 0))}S`;
-  const vUrl = xmlEscape(video.baseUrl || video.base_url);
+  const vRawUrl = video.baseUrl || video.base_url;
+  const vUrl = xmlEscape(buildSegProxyUrl(origin, vRawUrl));
   const vMime = xmlEscape(video.mimeType || video.mime_type || 'video/mp4');
   const vCodecs = xmlEscape(video.codecs || '');
   const vBw = Number(video.bandwidth || 0);
@@ -127,7 +135,8 @@ function buildDashMpdXml({ duration = 0, video, audio }) {
 
   let audioSet = '';
   if (audio) {
-    const aUrl = xmlEscape(audio.baseUrl || audio.base_url);
+    const aRawUrl = audio.baseUrl || audio.base_url;
+    const aUrl = xmlEscape(buildSegProxyUrl(origin, aRawUrl));
     const aMime = xmlEscape(audio.mimeType || audio.mime_type || 'audio/mp4');
     const aCodecs = xmlEscape(audio.codecs || '');
     const aBw = Number(audio.bandwidth || 0);
@@ -160,6 +169,8 @@ function buildDashMpdXml({ duration = 0, video, audio }) {
 }
 
 function getRequestOrigin(req) {
+  const port = req?.server?.server?.address?.()?.port || req?.server?.address?.()?.port;
+  if (port) return `http://127.0.0.1:${port}`;
   const proto = req.headers['x-forwarded-proto'] || 'http';
   const host = req.headers.host || '127.0.0.1:9988';
   return `${proto}://${host}`;
@@ -608,6 +619,7 @@ export function createBilibiliSpider({ db, defaultCookie = '' } = {}) {
             duration: dash.duration || Math.round((playData?.timelength || 0) / 1000),
             video: videoStream,
             audio: bestAudio,
+            origin,
           });
           const token = putMpd(mpdXml);
           const label = QUALITY_LABELS[qn] || `${qn}P`;
@@ -638,7 +650,51 @@ export function createBilibiliSpider({ db, defaultCookie = '' } = {}) {
     },
 
     async proxy(req, reply) {
-      const rawTail = String(req.params['*'] || req.params.sessionId || '');
+      const provider = String(req.params?.provider || '');
+      const wildcard = String(req.params?.['*'] || '');
+
+      // 1. 分片流式代理：自动补齐 Referer + UA + 透传 Range，解决 B站 CDN 403 导致播放失败
+      if (provider === 'seg' || wildcard.startsWith('seg/')) {
+        const rawEncoded = String(
+          req.query?.url ||
+          req.params?.sessionId ||
+          wildcard.replace(/^seg\//, ''),
+        ).replace(/\.m4s$/i, '').trim();
+        if (!rawEncoded) return reply.code(400).send('Missing segment url');
+
+        let targetUrl = '';
+        try {
+          targetUrl = Buffer.from(rawEncoded, 'base64url').toString('utf8');
+        } catch {
+          return reply.code(400).send('Invalid segment url');
+        }
+        if (!/^https?:\/\//i.test(targetUrl)) {
+          return reply.code(400).send('Invalid target url');
+        }
+
+        const headers = {
+          Referer: BILI_REFERER,
+          'User-Agent': BILI_UA,
+        };
+        if (req.headers?.range) {
+          headers.Range = req.headers.range;
+        }
+
+        const upstream = await fetch(targetUrl, {
+          headers,
+          signal: AbortSignal.timeout(30000),
+        });
+        reply.code(upstream.status);
+        for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
+          const val = upstream.headers.get(h);
+          if (val) reply.header(h, val);
+        }
+        if (!upstream.body) return reply.send();
+        return reply.send(Readable.fromWeb(upstream.body));
+      }
+
+      // 2. MPD 清单代理
+      const rawTail = String(req.params?.sessionId || wildcard || '');
       const token = rawTail.replace(/^mpd\//, '').replace(/\.mpd$/i, '').trim();
       const entry = mpdCache.get(token);
       if (!entry) {

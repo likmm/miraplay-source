@@ -86,24 +86,30 @@ function extractQualityRemark(title, fallbackTag) {
   return tags.length > 0 ? tags.slice(0, 2).join('·') : fallbackTag;
 }
 
+function parseDateScore(datetimeStr) {
+  const ts = Date.parse(datetimeStr || '');
+  if (!Number.isFinite(ts) || ts < Date.parse('2020-01-01')) return 0;
+  // 按天量化时间戳，最新发布的资源永远优先（避免旧日期失效链接压过今天刚发的有效链接）
+  return Math.floor(ts / 86400000);
+}
+
 function scoreEntry(entry, title, keyword) {
   const lowerTitle = title.toLowerCase();
   const kw = String(keyword || '').toLowerCase().trim();
-  let score = 0;
+  let qualityScore = 0;
 
-  if (kw && lowerTitle.includes(kw)) score += 45;
-  if (kw && lowerTitle.startsWith(kw)) score += 15;
-  if (/杜比视界|dolby\s*vision|remux|蓝光原盘/i.test(title)) score += 28;
-  else if (/4k|2160p|hdr/i.test(title)) score += 22;
-  else if (/1080p|高码/i.test(title)) score += 10;
-  if (/全集|合集|系列|更至|完整版|国英双音|特效字幕/i.test(title)) score += 8;
-  if (title.length > 140) score -= 8;
+  if (kw && lowerTitle.includes(kw)) qualityScore += 30;
+  if (kw && lowerTitle.startsWith(kw)) qualityScore += 10;
+  if (/杜比视界|dolby\s*vision|remux|蓝光原盘/i.test(title)) qualityScore += 8;
+  else if (/4k|2160p|hdr/i.test(title)) qualityScore += 6;
+  else if (/1080p|高码/i.test(title)) qualityScore += 3;
+  if (/全集|合集|系列|更至|完结/i.test(title)) qualityScore += 4;
+  // 明显防和谐压缩包或超长营销文案降权
+  if (/\.zip|\.rar|解压|压缩包/i.test(title)) qualityScore -= 40;
+  if (title.length > 140) qualityScore -= 6;
 
-  const ts = Date.parse(entry.datetime || '');
-  if (Number.isFinite(ts) && ts > Date.parse('2021-01-01')) {
-    score += Math.min(25, Math.floor((ts - Date.parse('2021-01-01')) / (30 * 86400 * 1000)));
-  }
-  return score;
+  // 发布日期占主导权重（每新 1 天 +100 分，确保新鲜活链接永远在最前排）
+  return parseDateScore(entry.datetime) * 100 + qualityScore;
 }
 
 function extractSearchKeyword(req) {
@@ -150,8 +156,64 @@ export class PanSouClient {
     this.cache = new Map();
     this.inFlight = new Map();
     this.posterCache = new Map();
+    this.quarkAliveCache = new Map();
     this.metaMap = new Map();
     this.lastError = '';
+  }
+
+  /**
+   * 极速并发验活前排夸克分享链接，直接过滤 404 已失效/取消分享的死链
+   */
+  async filterAliveQuarkTop(entries, limit = 18) {
+    if (process.env.PANSOU_SKIP_ALIVE_CHECK === '1' || entries.length === 0) {
+      return entries;
+    }
+    const head = entries.slice(0, limit);
+    const tail = entries.slice(limit);
+    const quarkUA =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch';
+
+    const checkOne = async (entry) => {
+      const m = String(entry.url || '').match(/pan\.quark\.cn\/s\/([a-zA-Z0-9]+)/i);
+      if (!m) return { entry, state: 'unknown' };
+      const pwdId = m[1];
+      const cached = this.quarkAliveCache.get(pwdId);
+      if (cached && cached.expiresAt > Date.now()) {
+        return { entry, state: cached.state };
+      }
+      try {
+        const res = await fetch(
+          'https://drive.quark.cn/1/clouddrive/share/sharepage/token?pr=ucpro&fr=pc',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Referer: 'https://pan.quark.cn/',
+              'User-Agent': quarkUA,
+            },
+            body: JSON.stringify({ pwd_id: pwdId, passcode: entry.pwd || '' }),
+            signal: AbortSignal.timeout(1800),
+          },
+        );
+        const json = await res.json().catch(() => ({}));
+        const state = res.status === 200 && json?.data?.stoken ? 'alive' : 'dead';
+        this.quarkAliveCache.set(pwdId, { state, expiresAt: Date.now() + 5 * 60 * 1000 });
+        if (this.quarkAliveCache.size > 500) {
+          const oldest = this.quarkAliveCache.keys().next().value;
+          if (oldest) this.quarkAliveCache.delete(oldest);
+        }
+        return { entry, state };
+      } catch {
+        // 网络超时不误杀，标记为 unknown
+        return { entry, state: 'unknown' };
+      }
+    };
+
+    const checked = await Promise.all(head.map(checkOne));
+    const alive = checked.filter((x) => x.state === 'alive').map((x) => x.entry);
+    const unknown = checked.filter((x) => x.state === 'unknown').map((x) => x.entry);
+    // 明确 404/失效的直接剔除，存活的排最前面
+    return [...alive, ...unknown, ...tail];
   }
 
   rememberMeta(url, meta) {
@@ -302,6 +364,8 @@ export class PanSouClient {
 
             scored.push({
               score: scoreEntry(item, title, kw),
+              url,
+              pwd,
               vod: vodItem({
                 id: encodeShortId(url, pwd),
                 name: title,
@@ -312,12 +376,16 @@ export class PanSouClient {
           }
 
           scored.sort((a, b) => b.score - a.score);
-          return scored.slice(0, 150).map((x) => x.vod);
+          return scored.slice(0, 150);
         };
 
+        const rawQuark = normalizeBucket(merged.quark, 'quark');
+        const verifiedQuark = await this.filterAliveQuarkTop(rawQuark, 18);
+        const rawBaidu = normalizeBucket(merged.baidu, 'baidu');
+
         const data = {
-          quark: normalizeBucket(merged.quark, 'quark'),
-          baidu: normalizeBucket(merged.baidu, 'baidu'),
+          quark: verifiedQuark.map((x) => x.vod),
+          baidu: rawBaidu.map((x) => x.vod),
         };
 
         this.cache.set(cacheKey, { data, expiresAt: Date.now() + CACHE_TTL_MS });
