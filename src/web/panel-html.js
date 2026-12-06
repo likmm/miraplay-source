@@ -102,6 +102,17 @@ export function renderPanelHtml(sourceName = 'MyMiraSource') {
     </div>
 
     <div class="card">
+      <h2>自建 PanSou 搜索引擎（夸克 + 百度全网搜） <span class="pill" id="pansou-check-tag">未检测</span></h2>
+      <p class="tip">填入你局域网部署的 PanSou 地址（默认 <code>http://10.10.10.80:8080</code>），驱动「夸克|全网搜」与「百度|全网搜」。</p>
+      <label>PanSou 服务地址</label>
+      <input id="ss-pansou" placeholder="http://10.10.10.80:8080">
+      <div class="row">
+        <button class="btn" onclick="saveSearchSites()">保存 PanSou 地址</button>
+        <button class="btn sec" onclick="checkPanSou()">测试 PanSou 连通性</button>
+      </div>
+    </div>
+
+    <div class="card">
       <h2>Bilibili 大会员 Cookie <span class="pill" id="bili-check-tag">未验证</span></h2>
       <p class="tip">浏览器登录 bilibili.com 后，在开发者工具请求头中复制完整 Cookie（至少包含 <code>SESSDATA</code>），解锁 4K/1080P60、大会员番剧影视与「稍后再看」。</p>
       <textarea id="bili-cookie" placeholder="SESSDATA=xxx; bili_jct=xxx; DedeUserID=xxx"></textarea>
@@ -183,17 +194,6 @@ export function renderPanelHtml(sourceName = 'MyMiraSource') {
 
   <!-- 站点开关与排序 -->
   <section id="tab-sites" class="panel">
-    <div class="card">
-      <h2>全网网盘搜索站域名维护</h2>
-      <p class="tip">如某搜索站日后更换域名，直接在此替换为新地址保存即可恢复，无需重新打包。</p>
-      <div class="grid">
-        <div><label>盘搜（夸克/百度全网搜）域名</label><input id="ss-pansou" placeholder="http://47.242.197.251:8085"></div>
-        <div><label>蜡笔 4K 影视站域名</label><input id="ss-labi" placeholder="https://www.mmpanpan.site"></div>
-      </div>
-      <div class="row">
-        <button class="btn" onclick="saveSearchSites()">保存搜索站域名</button>
-      </div>
-    </div>
     <div class="card">
       <h2>站点开关与首页排序</h2>
       <p class="tip">调整各个站点在 MiraPlay 中的展示顺序或关闭不需要的站点。</p>
@@ -291,7 +291,6 @@ async function loadAll() {
     ]);
 
     document.getElementById('ss-pansou').value = ssRes.data?.pansouUrl || '';
-    document.getElementById('ss-labi').value = ssRes.data?.labiUrl || '';
 
     document.getElementById('st-bili').textContent = st.data.configured.bilibili ? '已配置' : '未配置';
     document.getElementById('st-baidu').textContent = st.data.configured.baidu ? '已配置' : '未配置';
@@ -482,11 +481,27 @@ async function saveSearchSites() {
       method: 'PUT',
       body: JSON.stringify({
         pansouUrl: document.getElementById('ss-pansou').value.trim(),
-        labiUrl: document.getElementById('ss-labi').value.trim(),
       }),
     });
-    toast('搜索站域名已保存并立即生效');
+    toast('PanSou 地址已保存并立即生效');
   } catch (e) { toast(e.message, true); }
+}
+
+async function checkPanSou() {
+  const tag = document.getElementById('pansou-check-tag');
+  tag.textContent = '检测中...';
+  tag.className = 'pill';
+  try {
+    const res = await api('/website/api/check/pansou', { method: 'POST', body: '{}' });
+    const d = res.data || {};
+    const label = d.channelsCount + ' 频道 · ' + d.pluginsCount + ' 插件 · ' + d.ms + 'ms';
+    tag.textContent = label;
+    tag.className = 'pill ok';
+    toast('PanSou 连通正常：' + label);
+  } catch (e) {
+    tag.textContent = '连接失败';
+    toast(e.message, true);
+  }
 }
 
 async function saveSiteOrder() {

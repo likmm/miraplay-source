@@ -15,9 +15,34 @@ const distConfig = path.join(rootDir, 'dist', 'index.config.js');
 const distConfigMd5 = path.join(rootDir, 'dist', 'index.config.js.md5');
 
 function startMockUpstream() {
+  let pansouSearchHits = 0;
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
       const url = new URL(req.url, 'http://127.0.0.1');
+      if (url.pathname === '/api/health') {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ status: 'ok', channels_count: 111, plugin_count: 68, plugins_enabled: true }));
+        return;
+      }
+      if (url.pathname === '/api/search') {
+        pansouSearchHits += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({
+          code: 0,
+          data: {
+            merged_by_type: {
+              quark: [
+                { url: 'https://pan.quark.cn/s/abc111', note: '沙丘 1080P', datetime: '2025-01-01T00:00:00Z' },
+                { url: 'https://pan.quark.cn/s/abc222', note: '【标题】：沙丘2 4K 杜比视界 REMUX', datetime: '2026-01-01T00:00:00Z' },
+              ],
+              baidu: [
+                { url: 'https://pan.baidu.com/s/1bd111?pwd=abcd', note: '资源名称：沙丘 4K HDR 合集', password: 'abcd', datetime: '2026-01-01T00:00:00Z' },
+              ],
+            },
+          },
+        }));
+        return;
+      }
       if (url.pathname === '/live.m3u') {
         res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
         res.end(
@@ -40,7 +65,7 @@ function startMockUpstream() {
 
     server.listen(0, '127.0.0.1', () => {
       const { port } = server.address();
-      resolve({ server, baseUrl: `http://127.0.0.1:${port}` });
+      resolve({ server, baseUrl: `http://127.0.0.1:${port}`, getPanSouHits: () => pansouSearchHits });
     });
   });
 }
@@ -94,6 +119,7 @@ async function run() {
   const mergedStartConfig = {
     ...(loadedConfig.default || loadedConfig),
     liveUrl: `${mock.baseUrl}/live.m3u`,
+    searchSites: { pansouUrl: mock.baseUrl },
   };
   const app = await bundle.start(mergedStartConfig);
   const addr = app.address();
@@ -115,8 +141,8 @@ async function run() {
     for (const requiredKey of [
       'nodejs_douban',
       'nodejs_baseset',
-      'nodejs_pansou',
-      'nodejs_labi4k',
+      'nodejs_pansou_quark',
+      'nodejs_pansou_baidu',
       'nodejs_bilibili',
       'nodejs_myquark',
       'nodejs_mybaidu',
@@ -126,7 +152,23 @@ async function run() {
     ]) {
       assert.ok(keys.includes(requiredKey), `缺少内置站点: ${requiredKey}`);
     }
+    assert.ok(!keys.includes('nodejs_labi4k'), '不应再包含已移除的蜡笔4K站点');
     console.log('✓ /config 完整站点列表:', keys.join(', '));
+
+    // 3.6 验证夸克与百度双盘搜并发合并去重 + 画质排序 + PanSou 健康检查
+    const [qRes, bRes] = await Promise.all([
+      fetchJson(`${base}/spider/pansou_quark/3/search`, { method: 'POST', body: JSON.stringify({ wd: '沙丘', page: 1 }) }),
+      fetchJson(`${base}/spider/pansou_baidu/3/search`, { method: 'POST', body: JSON.stringify({ wd: '沙丘', page: 1 }) }),
+    ]);
+    assert.equal(mock.getPanSouHits(), 1, '夸克与百度并发搜索应合并为 1 次后端请求');
+    assert.equal(qRes.list.length, 2);
+    assert.ok(qRes.list[0].vod_name.startsWith('沙丘2 4K 杜比视界'), '4K 杜比应排在最前且清洗掉【标题】：前缀');
+    assert.equal(bRes.list.length, 1);
+    assert.ok(bRes.list[0].vod_name.startsWith('沙丘 4K HDR'), '应清洗掉资源名称：前缀');
+    const psCheck = await fetchJson(`${base}/website/api/check/pansou`, { method: 'POST', body: '{}' });
+    assert.equal(psCheck.data.channelsCount, 111);
+    assert.equal(psCheck.data.pluginsCount, 68);
+    console.log('✓ 夸克/百度双盘搜（并发合并、标题清洗、画质排序、健康检测）验证通过');
 
     // 3.5 验证「配置|中心」(baseset) 首页、二维码 PNG 和 detail
     const baseHome = await fetchJson(`${base}/spider/baseset/3/home`, { method: 'POST', body: '{}' });

@@ -10,10 +10,9 @@ export const defaultConfig = {
   // 也可在运行后通过 /website 页面随时修改
   liveUrl: '',
 
-  // 全网网盘资源搜索站默认域名（均可在 /website 面板随时替换更新）
+  // 自建 PanSou 局域网地址（可在 /website 面板随时修改）
   searchSites: {
-    pansouUrl: 'http://47.242.197.251:8085',
-    labiUrl: 'https://www.mmpanpan.site',
+    pansouUrl: 'http://10.10.10.80:8080',
   },
 
   // 账号凭证默认留空，强烈建议上线后在 /website 页面填写，避免 Cookie 泄露到公开仓库

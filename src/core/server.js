@@ -4,8 +4,7 @@ import { ProfileStore, STORE_KEYS } from './storage.js';
 import { CmsManager } from '../spiders/cms.js';
 import { createDoubanSpider } from '../spiders/douban.js';
 import { createBaseSetSpider } from '../spiders/baseset.js';
-import { createPanSouSpider } from '../spiders/pansou.js';
-import { createLabi4kSpider } from '../spiders/labi4k.js';
+import { PanSouClient, createPanSouProviderSpider } from '../spiders/pansou.js';
 import { createLiveToVodSpider } from '../spiders/livetovod.js';
 import { PanManager } from '../spiders/pan/manager.js';
 import { createMyBaiduSpider } from '../spiders/mybaidu.js';
@@ -167,15 +166,20 @@ export async function createServer(options = {}) {
 
   const doubanSpider = createDoubanSpider();
   const baseSetSpider = createBaseSetSpider({ messageToDart });
-  const panSouSpider = createPanSouSpider({
+  const panSouClient = new PanSouClient({
     db,
     panManager,
     defaultBaseUrl: mergedConfig.searchSites?.pansouUrl,
   });
-  const labi4kSpider = createLabi4kSpider({
-    db,
+  const panSouQuarkSpider = createPanSouProviderSpider({
+    provider: 'quark',
+    panSouClient,
     panManager,
-    defaultBaseUrl: mergedConfig.searchSites?.labiUrl,
+  });
+  const panSouBaiduSpider = createPanSouProviderSpider({
+    provider: 'baidu',
+    panSouClient,
+    panManager,
   });
   const biliSpider = createBilibiliSpider({
     db,
@@ -192,12 +196,12 @@ export async function createServer(options = {}) {
 
   const pushSpider = createPushSpider({ panManager, biliSpider });
 
-  // 按使用频率排序：豆瓣推荐首页 -> 配置中心 -> 盘搜 -> 蜡笔4K -> B站 -> 个人网盘 -> 片单 -> IPTV -> 推送
+  // 按使用频率排序：豆瓣推荐首页 -> 配置中心 -> 夸克全网搜 -> 百度全网搜 -> B站 -> 个人网盘 -> 片单 -> IPTV -> 推送
   const builtinSpiders = [
     doubanSpider,
     baseSetSpider,
-    panSouSpider,
-    labi4kSpider,
+    panSouQuarkSpider,
+    panSouBaiduSpider,
     biliSpider,
     myQuarkSpider,
     myBaiduSpider,
@@ -211,6 +215,7 @@ export async function createServer(options = {}) {
   server.decorate('messageToDart', messageToDart);
   server.decorate('cmsManager', cmsManager);
   server.decorate('panManager', panManager);
+  server.decorate('panSouClient', panSouClient);
   server.decorate('biliSpider', biliSpider);
   server.decorate('liveSpider', liveSpider);
   server.decorate('panListSpider', panListSpider);

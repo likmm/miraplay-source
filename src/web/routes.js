@@ -34,22 +34,28 @@ export async function registerWebsiteRoutes(server) {
     return pngBuffer;
   });
 
-  // 网盘搜索站域名配置（支持在后台随时替换失效域名）
+  // 自建 PanSou 地址配置与连通性测试
   server.get('/website/api/search-sites', async () => {
     const saved = await server.db.get(STORE_KEYS.SEARCH_SITES, {});
     return ok({
-      pansouUrl: saved?.pansouUrl || server.config.searchSites?.pansouUrl || 'http://47.242.197.251:8085',
-      labiUrl: saved?.labiUrl || server.config.searchSites?.labiUrl || 'https://www.mmpanpan.site',
+      pansouUrl: saved?.pansouUrl || server.config.searchSites?.pansouUrl || 'http://10.10.10.80:8080',
     });
   });
 
   server.put('/website/api/search-sites', async (req) => {
     const next = {
       pansouUrl: String(req.body?.pansouUrl || '').trim().replace(/\/+$/, ''),
-      labiUrl: String(req.body?.labiUrl || '').trim().replace(/\/+$/, ''),
     };
     await server.db.set(STORE_KEYS.SEARCH_SITES, next);
-    return ok(next, '搜索站域名已保存');
+    return ok(next, 'PanSou 地址已保存');
+  });
+
+  server.post('/website/api/check/pansou', async () => {
+    try {
+      return ok(await server.panSouClient.checkHealth(), 'PanSou 连通正常');
+    } catch (err) {
+      return fail(err?.message || 'PanSou 连接失败');
+    }
   });
 
   server.get('/website/api/status', async () => {

@@ -9,14 +9,26 @@ import {
 } from '../core/protocol.js';
 import { STORE_KEYS } from '../core/storage.js';
 
-const DEFAULT_PANSOU_BASE = 'http://47.242.197.251:8085';
+const DEFAULT_PANSOU_URL = 'http://10.10.10.80:8080';
 const PANSOU_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const PAGE_SIZE = 30;
 const CACHE_TTL_MS = 3 * 60 * 1000;
 
-const QUARK_ICON = 'https://pan.quark.cn/favicon.ico';
-const BAIDU_ICON = 'https://pan.baidu.com/m-static/base/static/images/favicon.ico';
+const PROVIDER_META = {
+  quark: {
+    key: 'pansou_quark',
+    name: '夸克|全网搜',
+    tag: '夸克',
+    icon: 'https://pan.quark.cn/favicon.ico',
+  },
+  baidu: {
+    key: 'pansou_baidu',
+    name: '百度|全网搜',
+    tag: '百度',
+    icon: 'https://pan.baidu.com/m-static/base/static/images/favicon.ico',
+  },
+};
 
 const HOME_CATEGORIES = [
   { type_id: '4K 杜比', type_name: '4K 杜比精选' },
@@ -40,145 +52,198 @@ function decodeItemId(id) {
   }
 }
 
-function scoreEntry(entry, keyword) {
-  const note = String(entry.note || '').toLowerCase();
+/**
+ * 清洗 TG 频道转发常见的杂乱前缀，保留片名与画质标签
+ */
+function cleanNoteTitle(raw, fallback) {
+  const cleaned = String(raw || '')
+    .replace(/\r?\n/g, ' ')
+    .replace(/^(?:【(?:标题|名称|资源|片名|剧名)】|资源名称|片名|剧名|标题|名称)\s*[:：]?\s*/i, '')
+    .replace(/^[🔥✨💥🎬📺🌟⚡️🎉📌👉\s]+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || fallback;
+}
+
+/**
+ * 提取画质/规格简短标签，显示在 MiraPlay 卡片角标上
+ */
+function extractQualityRemark(title, fallbackTag) {
+  const tags = [];
+  if (/杜比视界|dolby\s*vision|\bdv\b/i.test(title)) tags.push('杜比');
+  if (/remux|蓝光原盘|原盘/i.test(title)) tags.push('原盘');
+  else if (/4k|2160p/i.test(title)) tags.push('4K');
+  else if (/1080p/i.test(title)) tags.push('1080P');
+  if (/hdr/i.test(title) && !tags.includes('杜比')) tags.push('HDR');
+  if (/高帧|60fps|60帧|高码/i.test(title)) tags.push('高码');
+  return tags.length > 0 ? tags.slice(0, 2).join('·') : fallbackTag;
+}
+
+/**
+ * 综合相关性、画质规格与发布时间打分，让 4K/杜比/原盘优先展示
+ */
+function scoreEntry(entry, title, keyword) {
+  const lowerTitle = title.toLowerCase();
   const kw = String(keyword || '').toLowerCase().trim();
   let score = 0;
-  if (kw && note.includes(kw)) score += 40;
-  if (/4k|2160p|hdr|杜比|remux|原盘/i.test(note)) score += 20;
-  if (/1080p|高码|合集|全集/i.test(note)) score += 8;
+
+  if (kw && lowerTitle.includes(kw)) score += 45;
+  if (kw && lowerTitle.startsWith(kw)) score += 15;
+  if (/杜比视界|dolby\s*vision|remux|蓝光原盘/i.test(title)) score += 28;
+  else if (/4k|2160p|hdr/i.test(title)) score += 22;
+  else if (/1080p|高码/i.test(title)) score += 10;
+  if (/全集|合集|系列|更至|完整版|国英双音|特效字幕/i.test(title)) score += 8;
+
+  // 轻微惩罚疑似广告或无关长文案
+  if (title.length > 140) score -= 8;
+
   const ts = Date.parse(entry.datetime || '');
-  if (Number.isFinite(ts) && ts > Date.parse('2020-01-01')) {
-    score += Math.min(25, Math.floor((ts - Date.parse('2020-01-01')) / (30 * 86400 * 1000)));
+  if (Number.isFinite(ts) && ts > Date.parse('2021-01-01')) {
+    score += Math.min(25, Math.floor((ts - Date.parse('2021-01-01')) / (30 * 86400 * 1000)));
   }
   return score;
 }
 
 /**
- * 全网夸克 & 百度网盘聚合搜索站点（兼容标准开源 PanSou REST API，支持多节点回退）
+ * 共享 PanSou 客户端：
+ * - 「夸克|全网搜」与「百度|全网搜」并发搜索同一关键词时自动合并为 1 次后端请求
+ * - 内置 3 分钟内存缓存与 /api/health 连通性检测
  */
-export function createPanSouSpider({ db, panManager, defaultBaseUrl = DEFAULT_PANSOU_BASE } = {}) {
-  const searchCache = new Map();
-
-  async function getBaseUrls() {
-    const custom = await db?.get?.(STORE_KEYS.SEARCH_SITES, null);
-    const raw = String(custom?.pansouUrl || defaultBaseUrl || DEFAULT_PANSOU_BASE).trim();
-    const list = raw
-      .split(/[\r\n,]+/)
-      .map((s) => s.trim().replace(/\/+$/, ''))
-      .filter((s) => /^https?:\/\//i.test(s));
-    return list.length > 0 ? list : [DEFAULT_PANSOU_BASE];
+export class PanSouClient {
+  constructor({ db, panManager, defaultBaseUrl = DEFAULT_PANSOU_URL } = {}) {
+    this.db = db;
+    this.panManager = panManager;
+    this.defaultBaseUrl = defaultBaseUrl || DEFAULT_PANSOU_URL;
+    this.cache = new Map();
+    this.inFlight = new Map();
   }
 
-  async function fetchFromNode(base, kw) {
-    const res = await request(`${base}/api/search`, {
-      method: 'POST',
-      headers: {
-        Referer: `${base}/`,
-        'User-Agent': PANSOU_UA,
-      },
-      body: {
-        kw,
-        res: 'merge',
-        src: 'all',
-        cloud_types: ['quark', 'baidu'],
-      },
-      timeout: 15000,
+  async getBaseUrl() {
+    const custom = await this.db?.get?.(STORE_KEYS.SEARCH_SITES, null);
+    const raw = String(custom?.pansouUrl || this.defaultBaseUrl || DEFAULT_PANSOU_URL)
+      .trim()
+      .replace(/\/+$/, '');
+    return raw || DEFAULT_PANSOU_URL;
+  }
+
+  async checkHealth() {
+    const base = await this.getBaseUrl();
+    const started = Date.now();
+    const res = await request(`${base}/api/health`, {
+      headers: { 'User-Agent': PANSOU_UA },
+      timeout: 5000,
       responseType: 'json',
     });
-    return res.data?.data?.merged_by_type || res.data?.merged_by_type || {};
-  }
-
-  async function queryPansou(keyword) {
-    const kw = String(keyword || '').trim();
-    if (!kw) return [];
-
-    const cached = searchCache.get(kw);
-    if (cached && cached.expiresAt > Date.now()) {
-      return cached.items;
-    }
-
-    const bases = await getBaseUrls();
-    let merged = null;
-    for (const base of bases) {
-      try {
-        merged = await fetchFromNode(base, kw);
-        if (merged && (Array.isArray(merged.quark) || Array.isArray(merged.baidu))) {
-          break;
-        }
-      } catch {
-        // 自动切换下一个备用节点
-      }
-    }
-
-    if (!merged) return [];
-
-    const combined = [];
-    const seenUrls = new Set();
-
-    const collect = (arr, provider, tag, icon) => {
-      for (const item of Array.isArray(arr) ? arr : []) {
-        const url = String(item?.url || '').trim();
-        if (!url || seenUrls.has(url)) continue;
-        if (!panManager.findDriverByUrl(url)) continue;
-        seenUrls.add(url);
-        const note = String(item.note || '').trim() || `${kw} (${tag})`;
-        const pwd = String(item.password || '').trim();
-        combined.push({
-          provider,
-          tag,
-          icon,
-          url,
-          pwd,
-          note,
-          datetime: item.datetime || '',
-          score: scoreEntry(item, kw),
-        });
-      }
+    const d = res.data || {};
+    return {
+      ok: true,
+      url: base,
+      ms: Date.now() - started,
+      channelsCount: Number(d.channels_count ?? (Array.isArray(d.channels) ? d.channels.length : 0)),
+      pluginsCount: Number(d.plugin_count ?? (Array.isArray(d.plugins) ? d.plugins.length : 0)),
+      pluginsEnabled: Boolean(d.plugins_enabled),
     };
-
-    // 仅保留用户有会员的夸克网盘与百度网盘
-    collect(merged.quark, 'quark', '夸克', QUARK_ICON);
-    collect(merged.baidu, 'baidu', '百度', BAIDU_ICON);
-
-    combined.sort((a, b) => b.score - a.score);
-
-    const quarks = combined.filter((x) => x.provider === 'quark').slice(0, 120);
-    const baidus = combined.filter((x) => x.provider === 'baidu').slice(0, 80);
-    const mixed = [];
-    let qi = 0;
-    let bi = 0;
-    while (qi < quarks.length || bi < baidus.length) {
-      for (let k = 0; k < 2 && qi < quarks.length; k += 1) mixed.push(quarks[qi++]);
-      if (bi < baidus.length) mixed.push(baidus[bi++]);
-    }
-
-    const vodItems = mixed.map((entry) =>
-      vodItem({
-        id: encodeItemId({
-          url: entry.url,
-          pwd: entry.pwd,
-          name: entry.note,
-          tag: entry.tag,
-        }),
-        name: `[${entry.tag}] ${entry.note}`,
-        pic: entry.icon,
-        remarks: entry.tag,
-      }),
-    );
-
-    searchCache.set(kw, { items: vodItems, expiresAt: Date.now() + CACHE_TTL_MS });
-    if (searchCache.size > 60) {
-      const oldest = searchCache.keys().next().value;
-      if (oldest) searchCache.delete(oldest);
-    }
-    return vodItems;
   }
+
+  async searchBoth(keyword) {
+    const kw = String(keyword || '').trim();
+    if (!kw) return { quark: [], baidu: [] };
+
+    const base = await this.getBaseUrl();
+    const cacheKey = `${base}||${kw.toLowerCase()}`;
+
+    const cached = this.cache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data;
+    }
+
+    // 合并同一关键词的并发请求（MiraPlay 全局搜索会同时打夸克和百度两个站点）
+    if (this.inFlight.has(cacheKey)) {
+      return this.inFlight.get(cacheKey);
+    }
+
+    const promise = (async () => {
+      const res = await request(`${base}/api/search`, {
+        method: 'POST',
+        headers: {
+          Referer: `${base}/`,
+          'User-Agent': PANSOU_UA,
+        },
+        body: {
+          kw,
+          res: 'merge',
+          src: 'all',
+          cloud_types: ['quark', 'baidu'],
+        },
+        timeout: 18000,
+        responseType: 'json',
+      });
+
+      const merged = res.data?.data?.merged_by_type || res.data?.merged_by_type || {};
+
+      const normalizeBucket = (arr, provider) => {
+        const meta = PROVIDER_META[provider];
+        const seenUrls = new Set();
+        const scored = [];
+
+        for (const item of Array.isArray(arr) ? arr : []) {
+          const url = String(item?.url || '').trim();
+          if (!url || seenUrls.has(url)) continue;
+          const driver = this.panManager.findDriverByUrl(url);
+          if (!driver || driver.provider !== provider) continue;
+          seenUrls.add(url);
+
+          const title = cleanNoteTitle(item.note, `${kw} (${meta.tag})`);
+          const pwd = String(item.password || '').trim();
+          const remark = extractQualityRemark(title, meta.tag);
+          scored.push({
+            score: scoreEntry(item, title, kw),
+            vod: vodItem({
+              id: encodeItemId({ url, pwd, name: title, tag: meta.tag }),
+              name: title,
+              pic: meta.icon,
+              remarks: remark,
+            }),
+          });
+        }
+
+        scored.sort((a, b) => b.score - a.score);
+        return scored.slice(0, 150).map((x) => x.vod);
+      };
+
+      const data = {
+        quark: normalizeBucket(merged.quark, 'quark'),
+        baidu: normalizeBucket(merged.baidu, 'baidu'),
+      };
+
+      this.cache.set(cacheKey, { data, expiresAt: Date.now() + CACHE_TTL_MS });
+      if (this.cache.size > 80) {
+        const oldest = this.cache.keys().next().value;
+        if (oldest) this.cache.delete(oldest);
+      }
+      return data;
+    })();
+
+    this.inFlight.set(cacheKey, promise);
+    try {
+      return await promise;
+    } finally {
+      this.inFlight.delete(cacheKey);
+    }
+  }
+}
+
+/**
+ * 按指定网盘类型（'quark' | 'baidu'）创建独立搜索站点
+ */
+export function createPanSouProviderSpider({ provider, panSouClient, panManager }) {
+  const meta = PROVIDER_META[provider];
+  if (!meta) throw new Error(`Unsupported PanSou provider: ${provider}`);
 
   return {
     meta: {
-      key: 'pansou',
-      name: '盘搜|夸克百度',
+      key: meta.key,
+      name: meta.name,
       type: 3,
       searchable: 1,
       quickSearch: 1,
@@ -198,7 +263,8 @@ export function createPanSouSpider({ db, panManager, defaultBaseUrl = DEFAULT_PA
       const tid = String(body.id || HOME_CATEGORIES[0].type_id).trim();
       const page = Math.max(1, toPositiveInt(body.page ?? body.pg, 1));
       try {
-        const all = await queryPansou(tid);
+        const both = await panSouClient.searchBoth(tid);
+        const all = both[provider] || [];
         const start = (page - 1) * PAGE_SIZE;
         const slice = all.slice(start, start + PAGE_SIZE);
         return listResult({
@@ -222,8 +288,8 @@ export function createPanSouSpider({ db, panManager, defaultBaseUrl = DEFAULT_PA
       if (payload?.url) {
         return panManager.resolveDetail({
           id: rawId,
-          name: payload.name || '网盘资源',
-          desc: `来源：全网盘搜（${payload.tag || '网盘'}）\n链接：${payload.url}`,
+          name: payload.name || `${meta.tag}资源`,
+          desc: `来源：自建 PanSou（${meta.tag}）\n链接：${payload.url}`,
           shares: [{ url: payload.url, pwd: payload.pwd || '' }],
         });
       }
@@ -231,7 +297,7 @@ export function createPanSouSpider({ db, panManager, defaultBaseUrl = DEFAULT_PA
       if (panManager.canResolve(rawId)) {
         return panManager.resolveDetail({
           id: rawId,
-          name: '网盘资源',
+          name: `${meta.tag}资源`,
           shares: [rawId],
         });
       }
@@ -251,7 +317,8 @@ export function createPanSouSpider({ db, panManager, defaultBaseUrl = DEFAULT_PA
       if (!wd) return listResult({ page, pagecount: 1, list: [] });
 
       try {
-        const all = await queryPansou(wd);
+        const both = await panSouClient.searchBoth(wd);
+        const all = both[provider] || [];
         const start = (page - 1) * PAGE_SIZE;
         const slice = all.slice(start, start + PAGE_SIZE);
         return listResult({
