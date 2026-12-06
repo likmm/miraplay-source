@@ -127,6 +127,34 @@ export async function createServer(options = {}) {
 
   const server = Fastify(fastifyOpts);
   server.stop = false;
+  const recentLogs = [];
+  server.decorate('recentLogs', recentLogs);
+
+  server.addHook('onSend', async (request, reply, payload) => {
+    const url = String(request.url || '');
+    if (url.startsWith('/spider/') || url === '/config') {
+      let listCount;
+      if (typeof payload === 'string' && payload.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(payload);
+          if (Array.isArray(parsed?.list)) listCount = parsed.list.length;
+        } catch {
+          // 忽略非 JSON
+        }
+      }
+      recentLogs.unshift({
+        time: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+        method: request.method,
+        url,
+        status: reply.statusCode,
+        body: request.body && typeof request.body === 'object' ? request.body : undefined,
+        listCount,
+      });
+      if (recentLogs.length > 50) recentLogs.length = 50;
+    }
+    return payload;
+  });
+
   server.addHook('onError', async (_request, _reply, error) => {
     if (!error.statusCode) error.statusCode = 500;
     return error;

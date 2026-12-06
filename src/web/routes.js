@@ -58,6 +58,31 @@ export async function registerWebsiteRoutes(server) {
     }
   });
 
+  server.post('/website/api/test/pansou-search', async (req) => {
+    const kw = String(req.body?.kw || '沙丘').trim();
+    const started = Date.now();
+    try {
+      const both = await server.panSouClient.searchBoth(kw);
+      return ok({
+        kw,
+        ms: Date.now() - started,
+        quarkCount: both.quark.length,
+        baiduCount: both.baidu.length,
+        quarkSample: both.quark.slice(0, 3).map((x) => x.vod_name),
+        baiduSample: both.baidu.slice(0, 3).map((x) => x.vod_name),
+      });
+    } catch (err) {
+      return fail(err?.message || '搜索测试失败');
+    }
+  });
+
+  server.get('/website/api/logs', async () => {
+    return ok({
+      lastPanSouError: server.panSouClient.lastError || '',
+      logs: server.recentLogs || [],
+    });
+  });
+
   server.get('/website/api/status', async () => {
     const allSites = await server.getSiteEntries({ includeDisabled: true });
     const enabledSites = allSites.filter((s) => s.enable !== false);

@@ -141,8 +141,8 @@ async function run() {
     for (const requiredKey of [
       'nodejs_douban',
       'nodejs_baseset',
-      'nodejs_pansou_quark',
-      'nodejs_pansou_baidu',
+      'nodejs_pansouquark',
+      'nodejs_pansoubaidu',
       'nodejs_bilibili',
       'nodejs_myquark',
       'nodejs_mybaidu',
@@ -157,8 +157,8 @@ async function run() {
 
     // 3.6 验证夸克与百度双盘搜并发合并去重 + 画质排序 + PanSou 健康检查
     const [qRes, bRes] = await Promise.all([
-      fetchJson(`${base}/spider/pansou_quark/3/search`, { method: 'POST', body: JSON.stringify({ wd: '沙丘', page: 1 }) }),
-      fetchJson(`${base}/spider/pansou_baidu/3/search`, { method: 'POST', body: JSON.stringify({ wd: '沙丘', page: 1 }) }),
+      fetchJson(`${base}/spider/pansouquark/3/search`, { method: 'POST', body: JSON.stringify({ wd: '沙丘', page: 1 }) }),
+      fetchJson(`${base}/spider/pansoubaidu/3/search`, { method: 'POST', body: JSON.stringify({ wd: '沙丘', page: 1 }) }),
     ]);
     assert.equal(mock.getPanSouHits(), 1, '夸克与百度并发搜索应合并为 1 次后端请求');
     assert.equal(qRes.list.length, 2);

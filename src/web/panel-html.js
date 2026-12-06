@@ -108,8 +108,10 @@ export function renderPanelHtml(sourceName = 'MyMiraSource') {
       <input id="ss-pansou" placeholder="http://10.10.10.80:8080">
       <div class="row">
         <button class="btn" onclick="saveSearchSites()">保存 PanSou 地址</button>
-        <button class="btn sec" onclick="checkPanSou()">测试 PanSou 连通性</button>
+        <button class="btn sec" onclick="checkPanSou()">测试连通性</button>
+        <button class="btn sec" onclick="testPanSouSearch()">实测搜「沙丘」</button>
       </div>
+      <div id="pansou-test-out" class="sub" style="margin-top:8px"></div>
     </div>
 
     <div class="card">
@@ -236,6 +238,13 @@ export function renderPanelHtml(sourceName = 'MyMiraSource') {
       </div>
     </div>
     <div class="card">
+      <h2>最近请求日志（排查搜索与播放问题）</h2>
+      <div class="row" style="margin:0 0 10px">
+        <button class="btn sec sm" onclick="loadLogs()">刷新请求日志</button>
+      </div>
+      <pre id="logs-preview" class="code">加载中...</pre>
+    </div>
+    <div class="card">
       <h2>当前 /config 输出预览</h2>
       <pre id="config-preview" class="code">加载中...</pre>
     </div>
@@ -273,6 +282,7 @@ document.querySelectorAll('.tab').forEach((btn) => {
     if (btn.dataset.tab === 'backup') {
       loadProfileJson();
       loadConfigPreview();
+      loadLogs();
     }
   };
 });
@@ -565,6 +575,30 @@ async function testCmsForm() {
     const res = await api('/website/api/cms/test', { method: 'POST', body: JSON.stringify({ api: apiUrl }) });
     toast('连通成功：共 ' + res.data.classCount + ' 个分类，耗时 ' + res.data.ms + 'ms');
   } catch (e) { toast(e.message, true); }
+}
+
+async function testPanSouSearch() {
+  const out = document.getElementById('pansou-test-out');
+  out.textContent = '正在向 PanSou 搜索「沙丘」...';
+  try {
+    const res = await api('/website/api/test/pansou-search', {
+      method: 'POST',
+      body: JSON.stringify({ kw: '沙丘' }),
+    });
+    const d = res.data || {};
+    out.textContent = '搜索成功 (' + d.ms + 'ms)：夸克 ' + d.quarkCount + ' 条，百度 ' + d.baiduCount + ' 条';
+    toast('搜片成功：夸克 ' + d.quarkCount + ' 条 · 百度 ' + d.baiduCount + ' 条');
+  } catch (e) {
+    out.textContent = '搜索失败：' + e.message;
+    toast(e.message, true);
+  }
+}
+
+async function loadLogs() {
+  try {
+    const res = await api('/website/api/logs');
+    document.getElementById('logs-preview').textContent = JSON.stringify(res.data, null, 2);
+  } catch (e) { document.getElementById('logs-preview').textContent = e.message; }
 }
 
 async function loadProfileJson() {

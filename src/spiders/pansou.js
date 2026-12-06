@@ -15,18 +15,19 @@ const PANSOU_UA =
 const PAGE_SIZE = 30;
 const CACHE_TTL_MS = 3 * 60 * 1000;
 
+// 纯字母 key（无下划线，避免客户端按 "_" 拆分 nodejs_<key> 时异常）+ 标准 JPG 封面图（避免 iOS 不兼容 .ico）
 const PROVIDER_META = {
   quark: {
-    key: 'pansou_quark',
+    key: 'pansouquark',
     name: '夸克|全网搜',
     tag: '夸克',
-    icon: 'https://pan.quark.cn/favicon.ico',
+    icon: 'https://aisearch.cdn.bcebos.com/fileManager/40aicoLgDtklAyS8-ZZBrA/1767595564203aIpTQp.jpg',
   },
   baidu: {
-    key: 'pansou_baidu',
+    key: 'pansoubaidu',
     name: '百度|全网搜',
     tag: '百度',
-    icon: 'https://pan.baidu.com/m-static/base/static/images/favicon.ico',
+    icon: 'https://aisearch.cdn.bcebos.com/fileManager/40aicoLgDtklAyS8-ZZBrA/1767595564202LL49lA.jpg',
   },
 };
 
@@ -38,23 +39,31 @@ const HOME_CATEGORIES = [
   { type_id: '纪录片 4K', type_name: '4K 纪录片' },
 ];
 
-function encodeItemId(payload) {
-  return `ps:${Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')}`;
+// 短编码 vod_id：仅编码链接与提取码，避免超长中文 Base64 导致部分客户端截断或拒绝
+function encodeShortId(url, pwd = '') {
+  const raw = pwd ? `${url}|${pwd}` : url;
+  return `ps:${Buffer.from(raw, 'utf8').toString('base64url')}`;
 }
 
-function decodeItemId(id) {
+function decodeShortId(id) {
   const str = String(id || '').trim();
   if (!str.startsWith('ps:')) return null;
   try {
-    return JSON.parse(Buffer.from(str.slice(3), 'base64url').toString('utf8'));
+    const raw = Buffer.from(str.slice(3), 'base64url').toString('utf8');
+    if (raw.startsWith('{')) {
+      const parsed = JSON.parse(raw);
+      return { url: parsed.url || '', pwd: parsed.pwd || '', name: parsed.name || '' };
+    }
+    const sep = raw.lastIndexOf('|');
+    if (sep > 0 && /^https?:\/\//i.test(raw.slice(0, sep))) {
+      return { url: raw.slice(0, sep), pwd: raw.slice(sep + 1), name: '' };
+    }
+    return { url: raw, pwd: '', name: '' };
   } catch {
     return null;
   }
 }
 
-/**
- * 清洗 TG 频道转发常见的杂乱前缀，保留片名与画质标签
- */
 function cleanNoteTitle(raw, fallback) {
   const cleaned = String(raw || '')
     .replace(/\r?\n/g, ' ')
@@ -65,9 +74,6 @@ function cleanNoteTitle(raw, fallback) {
   return cleaned || fallback;
 }
 
-/**
- * 提取画质/规格简短标签，显示在 MiraPlay 卡片角标上
- */
 function extractQualityRemark(title, fallbackTag) {
   const tags = [];
   if (/杜比视界|dolby\s*vision|\bdv\b/i.test(title)) tags.push('杜比');
@@ -79,9 +85,6 @@ function extractQualityRemark(title, fallbackTag) {
   return tags.length > 0 ? tags.slice(0, 2).join('·') : fallbackTag;
 }
 
-/**
- * 综合相关性、画质规格与发布时间打分，让 4K/杜比/原盘优先展示
- */
 function scoreEntry(entry, title, keyword) {
   const lowerTitle = title.toLowerCase();
   const kw = String(keyword || '').toLowerCase().trim();
@@ -93,8 +96,6 @@ function scoreEntry(entry, title, keyword) {
   else if (/4k|2160p|hdr/i.test(title)) score += 22;
   else if (/1080p|高码/i.test(title)) score += 10;
   if (/全集|合集|系列|更至|完整版|国英双音|特效字幕/i.test(title)) score += 8;
-
-  // 轻微惩罚疑似广告或无关长文案
   if (title.length > 140) score -= 8;
 
   const ts = Date.parse(entry.datetime || '');
@@ -104,10 +105,18 @@ function scoreEntry(entry, title, keyword) {
   return score;
 }
 
+function extractSearchKeyword(req) {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const query = req.query && typeof req.query === 'object' ? req.query : {};
+  return String(
+    body.wd ?? body.key ?? body.keyword ?? query.wd ?? query.key ?? query.keyword ?? '',
+  ).trim();
+}
+
 /**
  * 共享 PanSou 客户端：
  * - 「夸克|全网搜」与「百度|全网搜」并发搜索同一关键词时自动合并为 1 次后端请求
- * - 内置 3 分钟内存缓存与 /api/health 连通性检测
+ * - 内置 3 分钟内存缓存、短 ID 标题映射与 /api/health 检测
  */
 export class PanSouClient {
   constructor({ db, panManager, defaultBaseUrl = DEFAULT_PANSOU_URL } = {}) {
@@ -116,6 +125,21 @@ export class PanSouClient {
     this.defaultBaseUrl = defaultBaseUrl || DEFAULT_PANSOU_URL;
     this.cache = new Map();
     this.inFlight = new Map();
+    this.titleMap = new Map();
+    this.lastError = '';
+  }
+
+  rememberTitle(url, title) {
+    if (!url || !title) return;
+    this.titleMap.set(url, title);
+    if (this.titleMap.size > 1000) {
+      const oldest = this.titleMap.keys().next().value;
+      if (oldest) this.titleMap.delete(oldest);
+    }
+  }
+
+  getRememberedTitle(url) {
+    return this.titleMap.get(url) || '';
   }
 
   async getBaseUrl() {
@@ -157,71 +181,78 @@ export class PanSouClient {
       return cached.data;
     }
 
-    // 合并同一关键词的并发请求（MiraPlay 全局搜索会同时打夸克和百度两个站点）
     if (this.inFlight.has(cacheKey)) {
       return this.inFlight.get(cacheKey);
     }
 
     const promise = (async () => {
-      const res = await request(`${base}/api/search`, {
-        method: 'POST',
-        headers: {
-          Referer: `${base}/`,
-          'User-Agent': PANSOU_UA,
-        },
-        body: {
-          kw,
-          res: 'merge',
-          src: 'all',
-          cloud_types: ['quark', 'baidu'],
-        },
-        timeout: 18000,
-        responseType: 'json',
-      });
+      try {
+        const res = await request(`${base}/api/search`, {
+          method: 'POST',
+          headers: {
+            Referer: `${base}/`,
+            'User-Agent': PANSOU_UA,
+          },
+          body: {
+            kw,
+            res: 'merge',
+            src: 'all',
+            cloud_types: ['quark', 'baidu'],
+          },
+          timeout: 18000,
+          responseType: 'json',
+        });
 
-      const merged = res.data?.data?.merged_by_type || res.data?.merged_by_type || {};
+        this.lastError = '';
+        const merged = res.data?.data?.merged_by_type || res.data?.merged_by_type || {};
 
-      const normalizeBucket = (arr, provider) => {
-        const meta = PROVIDER_META[provider];
-        const seenUrls = new Set();
-        const scored = [];
+        const normalizeBucket = (arr, provider) => {
+          const meta = PROVIDER_META[provider];
+          const seenUrls = new Set();
+          const scored = [];
 
-        for (const item of Array.isArray(arr) ? arr : []) {
-          const url = String(item?.url || '').trim();
-          if (!url || seenUrls.has(url)) continue;
-          const driver = this.panManager.findDriverByUrl(url);
-          if (!driver || driver.provider !== provider) continue;
-          seenUrls.add(url);
+          for (const item of Array.isArray(arr) ? arr : []) {
+            const url = String(item?.url || '').trim();
+            if (!url || seenUrls.has(url)) continue;
+            const driver = this.panManager.findDriverByUrl(url);
+            if (!driver || driver.provider !== provider) continue;
+            seenUrls.add(url);
 
-          const title = cleanNoteTitle(item.note, `${kw} (${meta.tag})`);
-          const pwd = String(item.password || '').trim();
-          const remark = extractQualityRemark(title, meta.tag);
-          scored.push({
-            score: scoreEntry(item, title, kw),
-            vod: vodItem({
-              id: encodeItemId({ url, pwd, name: title, tag: meta.tag }),
-              name: title,
-              pic: meta.icon,
-              remarks: remark,
-            }),
-          });
+            const title = cleanNoteTitle(item.note, `${kw} (${meta.tag})`);
+            const pwd = String(item.password || '').trim();
+            const remark = extractQualityRemark(title, meta.tag);
+            this.rememberTitle(url, title);
+
+            scored.push({
+              score: scoreEntry(item, title, kw),
+              vod: vodItem({
+                id: encodeShortId(url, pwd),
+                name: title,
+                pic: meta.icon,
+                remarks: remark,
+              }),
+            });
+          }
+
+          scored.sort((a, b) => b.score - a.score);
+          return scored.slice(0, 150).map((x) => x.vod);
+        };
+
+        const data = {
+          quark: normalizeBucket(merged.quark, 'quark'),
+          baidu: normalizeBucket(merged.baidu, 'baidu'),
+        };
+
+        this.cache.set(cacheKey, { data, expiresAt: Date.now() + CACHE_TTL_MS });
+        if (this.cache.size > 80) {
+          const oldest = this.cache.keys().next().value;
+          if (oldest) this.cache.delete(oldest);
         }
-
-        scored.sort((a, b) => b.score - a.score);
-        return scored.slice(0, 150).map((x) => x.vod);
-      };
-
-      const data = {
-        quark: normalizeBucket(merged.quark, 'quark'),
-        baidu: normalizeBucket(merged.baidu, 'baidu'),
-      };
-
-      this.cache.set(cacheKey, { data, expiresAt: Date.now() + CACHE_TTL_MS });
-      if (this.cache.size > 80) {
-        const oldest = this.cache.keys().next().value;
-        if (oldest) this.cache.delete(oldest);
+        return data;
+      } catch (err) {
+        this.lastError = `[${new Date().toISOString()}] ${base}/api/search kw=${kw}: ${err?.message || err}`;
+        throw err;
       }
-      return data;
     })();
 
     this.inFlight.set(cacheKey, promise);
@@ -284,11 +315,13 @@ export function createPanSouProviderSpider({ provider, panSouClient, panManager 
       const rawId = String(ids[0] || '').trim();
       if (!rawId) return detailResult([]);
 
-      const payload = decodeItemId(rawId);
+      const payload = decodeShortId(rawId);
       if (payload?.url) {
+        const title = payload.name || panSouClient.getRememberedTitle(payload.url) || `${meta.tag}资源`;
         return panManager.resolveDetail({
           id: rawId,
-          name: payload.name || `${meta.tag}资源`,
+          name: title,
+          pic: meta.icon,
           desc: `来源：自建 PanSou（${meta.tag}）\n链接：${payload.url}`,
           shares: [{ url: payload.url, pwd: payload.pwd || '' }],
         });
@@ -298,6 +331,7 @@ export function createPanSouProviderSpider({ provider, panSouClient, panManager 
         return panManager.resolveDetail({
           id: rawId,
           name: `${meta.tag}资源`,
+          pic: meta.icon,
           shares: [rawId],
         });
       }
@@ -311,8 +345,8 @@ export function createPanSouProviderSpider({ provider, panSouClient, panManager 
     },
 
     async search(req) {
+      const wd = extractSearchKeyword(req);
       const body = req.body || {};
-      const wd = String(body.wd ?? body.key ?? '').trim();
       const page = Math.max(1, toPositiveInt(body.page ?? body.pg, 1));
       if (!wd) return listResult({ page, pagecount: 1, list: [] });
 
