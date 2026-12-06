@@ -9,7 +9,6 @@ import { PanSouClient, createPanSouProviderSpider } from '../spiders/pansou.js';
 import { createLiveToVodSpider } from '../spiders/livetovod.js';
 import { PanManager } from '../spiders/pan/manager.js';
 import { createBilibiliSpider } from '../spiders/bilibili.js';
-import { createPushSpider } from '../spiders/push.js';
 import { registerWebsiteRoutes } from '../web/routes.js';
 
 const PROFILE_NAMESPACE = 'my_mira_source_profile_v1';
@@ -266,20 +265,19 @@ export async function createServer(options = {}) {
   const liveSpider = createLiveToVodSpider({
     db,
     defaultLiveUrl: mergedConfig.liveUrl,
+    defaultEpgUrl: mergedConfig.liveEpgUrl,
+    defaultRtspProxy: mergedConfig.liveRtspProxy,
   });
   liveSpider.meta.name = 'IPTV|直播';
 
-  const pushSpider = createPushSpider({ panManager, biliSpider });
-
-  // 精简 7 个核心站点：豆瓣首页 -> 配置中心 -> 夸克全网搜 -> 百度全网搜 -> B站大会员 -> IPTV -> 推送
+  // 精简 6 个核心站点：豆瓣首页 -> Bilibili -> IPTV直播 -> 百度全网搜 -> 夸克全网搜 -> 配置中心
   const builtinSpiders = [
     doubanSpider,
-    baseSetSpider,
-    panSouQuarkSpider,
-    panSouBaiduSpider,
     biliSpider,
     liveSpider,
-    pushSpider,
+    panSouBaiduSpider,
+    panSouQuarkSpider,
+    baseSetSpider,
   ];
 
   server.decorate('config', mergedConfig);
@@ -290,7 +288,6 @@ export async function createServer(options = {}) {
   server.decorate('panSouClient', panSouClient);
   server.decorate('biliSpider', biliSpider);
   server.decorate('liveSpider', liveSpider);
-  server.decorate('pushSpider', pushSpider);
   server.decorate('builtinSpiders', builtinSpiders);
 
   server.decorate('getSiteEntries', async ({ includeDisabled = false } = {}) => {

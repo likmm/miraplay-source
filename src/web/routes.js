@@ -218,15 +218,87 @@ export async function registerWebsiteRoutes(server) {
     }
   });
 
-  // IPTV 直播源设置
+  // IPTV 直播源设置（支持本地文件上传 + 远程订阅 + 自定义 EPG + RTSP 回看代理）
+  server.get('/website/api/livetovod/config', async () => {
+    const cfg = await server.liveSpider.getConfig();
+    const status = server.liveSpider.getCachedStatus();
+    return ok({
+      url: cfg.url,
+      fileName: cfg.fileName,
+      hasLocalFile: Boolean(cfg.content && cfg.content.trim()),
+      localBytes: Buffer.byteLength(cfg.content || '', 'utf8'),
+      epgUrl: cfg.epgUrl,
+      rtspProxy: cfg.rtspProxy,
+      status,
+    });
+  });
+
+  server.put('/website/api/livetovod/config', async (req) => {
+    const body = req.body || {};
+    const partial = {};
+    if (Object.prototype.hasOwnProperty.call(body, 'url')) partial.url = body.url;
+    if (Object.prototype.hasOwnProperty.call(body, 'epgUrl')) partial.epgUrl = body.epgUrl;
+    if (Object.prototype.hasOwnProperty.call(body, 'rtspProxy')) partial.rtspProxy = body.rtspProxy;
+    if (Object.prototype.hasOwnProperty.call(body, 'content')) partial.content = body.content;
+    if (Object.prototype.hasOwnProperty.call(body, 'fileName')) partial.fileName = body.fileName;
+    await server.liveSpider.saveConfig(partial);
+    const status = await server.liveSpider.getStatus(true);
+    return ok(status, 'IPTV 设置已保存');
+  });
+
+  server.post('/website/api/livetovod/upload', async (req) => {
+    const fileName = String(req.body?.fileName || 'local.m3u').trim();
+    const content = String(req.body?.content || '');
+    if (!content.trim()) return fail('文件内容为空');
+    if (Buffer.byteLength(content, 'utf8') > 10 * 1024 * 1024) {
+      return fail('文件超过 10MB 上限，请精简后再导入');
+    }
+    await server.liveSpider.saveConfig({ fileName, content });
+    const status = await server.liveSpider.getStatus(true);
+    return ok(status, `已导入 ${fileName}（${status.channelCount} 个频道）`);
+  });
+
+  server.delete('/website/api/livetovod/local', async () => {
+    await server.liveSpider.saveConfig({ fileName: '', content: '' });
+    const status = await server.liveSpider.getStatus(true);
+    return ok(status, '已清空本地导入文件');
+  });
+
+  server.post('/website/api/livetovod/test-epg', async (req) => {
+    const started = Date.now();
+    try {
+      if (req.body && Object.prototype.hasOwnProperty.call(req.body, 'epgUrl')) {
+        await server.liveSpider.saveConfig({ epgUrl: String(req.body.epgUrl || '').trim() });
+      }
+      const status = await server.liveSpider.getStatus(true, { loadEpg: true });
+      if (!status.epgUrls || status.epgUrls.length === 0) {
+        return fail('未检测到 EPG 地址（请填写自定义 EPG，或确保 M3U 头部含 x-tvg-url）');
+      }
+      if (!status.epgLoaded) {
+        return fail(status.epgError || 'EPG 加载失败');
+      }
+      return ok(
+        {
+          ms: Date.now() - started,
+          epgUrls: status.epgUrls,
+          epgChannelCount: status.epgChannelCount,
+          epgProgrammeCount: status.epgProgrammeCount,
+        },
+        'EPG 加载成功',
+      );
+    } catch (err) {
+      return fail(err?.message || 'EPG 测试失败');
+    }
+  });
+
   server.get('/website/api/livetovod/url', async () => {
-    const val = await server.db.get(STORE_KEYS.LIVE_URL, server.config.liveUrl || '');
-    return ok(String(val || ''));
+    const cfg = await server.liveSpider.getConfig();
+    return ok(String(cfg.url || ''));
   });
 
   server.put('/website/api/livetovod/url', async (req) => {
     const value = String(req.body?.url ?? req.body?.value ?? '').trim();
-    await server.db.set(STORE_KEYS.LIVE_URL, value);
+    await server.liveSpider.saveConfig({ url: value });
     const status = await server.liveSpider.getStatus(true);
     return ok(status, 'IPTV 直播源已保存');
   });

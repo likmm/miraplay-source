@@ -28,8 +28,10 @@ var defaultConfig = {
   // 源名称（展示在 /health 和 /website 面板顶部）
   name: "MyMiraSource",
   // 默认 IPTV 直播源地址（支持 M3U / M3U8 / TXT，多条地址可换行分隔）
-  // 也可在运行后通过 /website 页面随时修改
+  // 也可在运行后通过 /website 页面上传本地文件或设置自定义 EPG / RTSP 代理
   liveUrl: "",
+  liveEpgUrl: "",
+  liveRtspProxy: "",
   // 自建 PanSou 局域网地址与验活模式（可在 /website 面板随时修改）
   searchSites: {
     pansouUrl: "http://10.10.10.80:8080",

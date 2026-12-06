@@ -89,6 +89,7 @@ export const STORE_KEYS = {
   SITES_ORDER: '/config/sites/list',
   CMS_SITES: '/config/cms/sites',
   LIVE_URL: '/config/livetovod/url',
+  LIVE_CONFIG: '/config/livetovod/config',
   PAN_CREDENTIALS: '/config/pan/credentials',
   PAN_SHARES: '/config/pan/shares',
   BILIBILI_COOKIE: '/config/bilibili/cookie',

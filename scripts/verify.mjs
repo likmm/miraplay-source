@@ -48,7 +48,7 @@ function startMockUpstream() {
         res.end(
           [
             '#EXTM3U',
-            '#EXTINF:-1 tvg-logo="https://example.com/cctv1.png" group-title="央视",CCTV-1',
+            '#EXTINF:-1 tvg-id="1" tvg-name="CCTV-1" tvg-logo="https://example.com/cctv1.png" group-title="央视" catchup="default" catchup-days="3" catchup-source="rtsp://192.168.16.30/PLTV/cctv1.smil?playseek=${(b)yyyyMMddHHmmss}-${(e)yyyyMMddHHmmss}",CCTV-1',
             'https://live.example.com/cctv1.m3u8',
             '#EXTINF:-1 group-title="央视",CCTV-1',
             'https://live.example.com/cctv1-backup.m3u8',
@@ -139,21 +139,24 @@ async function run() {
 
     const config = await fetchJson(`${base}/config`);
     const keys = config.video.sites.map((s) => s.key);
-    for (const requiredKey of [
-      'nodejs_douban',
-      'nodejs_baseset',
-      'nodejs_pansouquark',
-      'nodejs_pansoubaidu',
-      'nodejs_bilibili',
-      'nodejs_livetovod',
-      'nodejs_push',
-    ]) {
-      assert.ok(keys.includes(requiredKey), `缺少内置站点: ${requiredKey}`);
-    }
-    for (const removedKey of ['nodejs_labi4k', 'nodejs_myquark', 'nodejs_mybaidu', 'nodejs_panlist']) {
+    assert.deepEqual(
+      keys,
+      [
+        'nodejs_douban',
+        'nodejs_bilibili',
+        'nodejs_livetovod',
+        'nodejs_pansoubaidu',
+        'nodejs_pansouquark',
+        'nodejs_baseset',
+      ],
+      '精简 6 站点顺序不符合预期',
+    );
+    const biliSite = config.video.sites.find((s) => s.key === 'nodejs_bilibili');
+    assert.equal(biliSite?.name, 'Bilibili', 'Bilibili 站点名称应去掉大会员');
+    for (const removedKey of ['nodejs_push', 'nodejs_labi4k', 'nodejs_myquark', 'nodejs_mybaidu', 'nodejs_panlist']) {
       assert.ok(!keys.includes(removedKey), `不应再包含已移除站点: ${removedKey}`);
     }
-    console.log('✓ /config 精简 7 站点列表:', keys.join(', '));
+    console.log('✓ /config 精简 6 站点顺序:', keys.join(' -> '));
 
     // 3.6 验证夸克与百度双盘搜并发合并去重 + 画质排序 + PanSou 健康检查
     const [qRes, bRes] = await Promise.all([
@@ -211,18 +214,37 @@ async function run() {
     assert.ok(webHtml.includes('夸克扫码登录') && webHtml.includes('百度扫码登录') && webHtml.includes('B站扫码登录'));
     console.log('✓ /website 三端扫码登录入口校验通过');
 
-    // 6. 验证 IPTV 直播源
+    // 6. 验证 IPTV 直播源（分组 Tab -> 频道列表 -> 实时直播 + 回看 + 本地文件上传）
+    const liveHome = await fetchJson(`${base}/spider/livetovod/3/home`, { method: 'POST', body: '{}' });
+    assert.equal(liveHome.class.length, 2);
+    assert.equal(liveHome.class[0].type_name, '央视');
     const liveCat = await fetchJson(`${base}/spider/livetovod/3/category`, {
       method: 'POST',
-      body: JSON.stringify({ id: 'all', page: 1 }),
+      body: JSON.stringify({ id: '央视', page: 1 }),
     });
-    assert.equal(liveCat.list.length, 2);
+    assert.equal(liveCat.list.length, 1);
+    assert.equal(liveCat.list[0].vod_name, 'CCTV-1');
     const liveDetail = await fetchJson(`${base}/spider/livetovod/3/detail`, {
       method: 'POST',
-      body: JSON.stringify({ id: '央视' }),
+      body: JSON.stringify({ id: liveCat.list[0].vod_id }),
     });
-    assert.ok(liveDetail.list[0].vod_play_url.includes('CCTV-1(线路2)$'));
-    console.log('✓ IPTV 直播验证通过');
+    const detailItem = liveDetail.list[0];
+    assert.ok(detailItem.vod_play_from.includes('实时直播'), '应包含实时直播线路');
+    assert.ok(detailItem.vod_play_from.includes('昨日回看'), '支持 catchup 的频道应生成回看线路');
+    assert.ok(detailItem.vod_play_url.includes('CCTV-1 线路2$'), '同名多线路应聚合展示');
+    assert.ok(detailItem.vod_play_url.includes('rtsp://192.168.16.30/PLTV/cctv1.smil?playseek='), '应正确生成 APTV 回看地址');
+
+    // 测试本地文件上传接口
+    const uploadRes = await fetchJson(`${base}/website/api/livetovod/upload`, {
+      method: 'POST',
+      body: JSON.stringify({
+        fileName: 'test.m3u',
+        content: '#EXTM3U\n#EXTINF:-1 group-title="本地组",本地台\nhttp://10.10.10.1:1082/rtp/239.0.0.1:1000\n',
+      }),
+    });
+    assert.ok(uploadRes.data.hasLocalFile && uploadRes.data.groupCount >= 3, '上传本地文件应生效并与远程源合并');
+    await fetchJson(`${base}/website/api/livetovod/local`, { method: 'DELETE' });
+    console.log('✓ IPTV 分组/回看/本地文件上传验证通过');
 
     // 7. 验证 /website 配置并确认写入 NODE_PATH/profile.json
     await fetchJson(`${base}/website/api/bilibili`, {

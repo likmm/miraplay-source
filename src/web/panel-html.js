@@ -106,7 +106,7 @@ export function renderPanelHtml(sourceName = 'MyMiraSource') {
     <div class="grid" style="margin-bottom:14px">
       <div class="stat"><div class="k">夸克网盘</div><div class="v" id="st-quark">-</div></div>
       <div class="stat"><div class="k">百度网盘 SVIP</div><div class="v" id="st-baidu">-</div></div>
-      <div class="stat"><div class="k">Bilibili 大会员</div><div class="v" id="st-bili">-</div></div>
+      <div class="stat"><div class="k">Bilibili</div><div class="v" id="st-bili">-</div></div>
       <div class="stat"><div class="k">IPTV 频道数</div><div class="v" id="st-live">-</div></div>
     </div>
 
@@ -174,7 +174,7 @@ export function renderPanelHtml(sourceName = 'MyMiraSource') {
 
     <!-- Bilibili -->
     <div class="card">
-      <h2>Bilibili 大会员 <span class="pill" id="bili-check-tag">未验证</span></h2>
+      <h2>Bilibili <span class="pill" id="bili-check-tag">未验证</span></h2>
       <p class="tip">点击「B站扫码登录」，使用哔哩哔哩 App 扫一扫确认，自动保存 SESSDATA 解锁 4K / 大会员番剧。</p>
       <textarea id="bili-cookie" placeholder="可扫码自动填充，也可手动粘贴 B站 Cookie"></textarea>
       <div class="row">
@@ -195,13 +195,37 @@ export function renderPanelHtml(sourceName = 'MyMiraSource') {
   <!-- IPTV 直播源 -->
   <section id="tab-live" class="panel">
     <div class="card">
-      <h2>IPTV 直播源订阅地址（M3U / M3U8 / TXT）</h2>
-      <p class="tip">支持同时填写多条订阅链接（每行一条），自动合并去重、按分组展示，同名频道自动归类多线路。</p>
-      <textarea id="live-url" style="min-height:120px" placeholder="https://example.com/iptv.m3u&#10;https://example.com/live.txt"></textarea>
-      <div id="live-status" class="sub" style="margin-top:8px"></div>
+      <h2>本地文件导入（推荐：支持 APTV / M3U / M3U8 / TXT）</h2>
+      <p class="tip">直接选择手机或电脑里的 <code>.m3u</code> / <code>.txt</code> 直播源文件上传保存，支持 APTV 回看标签与自动提取 <code>x-tvg-url</code>，无需外网地址。</p>
+      <div class="item" style="margin-bottom:10px">
+        <div class="item-info">
+          <div class="item-title" id="live-file-title">未导入本地文件</div>
+          <div class="item-sub" id="live-status">等待载入频道...</div>
+        </div>
+        <div class="row" style="margin:0">
+          <input type="file" id="live-file-input" accept=".m3u,.m3u8,.txt,text/plain,*/*" style="display:none" onchange="uploadLiveFile(this)">
+          <button class="btn qr" onclick="document.getElementById('live-file-input').click()">选择文件导入</button>
+          <button class="btn danger sm" id="live-clear-local-btn" onclick="clearLocalLiveFile()" style="display:none">清空文件</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>远程订阅、自定义 EPG 与回看设置</h2>
+      <label>远程直播源订阅地址（可选，每行一条，可与本地文件合并）</label>
+      <textarea id="live-url" style="min-height:84px" placeholder="https://example.com/iptv.m3u&#10;https://example.com/live.txt"></textarea>
+
+      <label>自定义 EPG 节目单地址（支持 .xml / .xml.gz，留空则自动使用 M3U 头部 x-tvg-url）</label>
+      <input id="live-epg-url" placeholder="例如：https://cdn.jsdelivr.net/gh/kuke31/xmlgz@main/all.xml.gz">
+
+      <label>RTSP 回看代理前缀（可选，留空直接放原 rtsp://；若需走 rtp2httpd 转 HTTP 可填 http://10.10.10.1:1082/rtsp/）</label>
+      <input id="live-rtsp-proxy" placeholder="留空直连原 rtsp://（默认）">
+
+      <div id="live-epg-status" class="sub" style="margin-top:8px"></div>
       <div class="row">
-        <button class="btn" onclick="saveLiveUrl()">保存并重载频道</button>
-        <button class="btn sec" onclick="reloadLive()">强制刷新缓存</button>
+        <button class="btn" onclick="saveLiveConfig()">保存并重载频道</button>
+        <button class="btn sec" onclick="testLiveEpg()">测试 EPG 载入</button>
+        <button class="btn sec" onclick="reloadLive()">刷新缓存</button>
       </div>
     </div>
   </section>
@@ -302,11 +326,11 @@ document.querySelectorAll('.tab').forEach((btn) => {
 
 async function loadAll() {
   try {
-    const [st, biliRes, panRes, liveRes, sitesRes, cmsRes, ssRes] = await Promise.all([
+    const [st, biliRes, panRes, liveCfgRes, sitesRes, cmsRes, ssRes] = await Promise.all([
       api('/website/api/status'),
       api('/website/api/bilibili'),
       api('/website/api/pan/credentials'),
-      api('/website/api/livetovod/url'),
+      api('/website/api/livetovod/config'),
       api('/website/api/sites'),
       api('/website/api/cms'),
       api('/website/api/search-sites'),
@@ -326,8 +350,12 @@ async function loadAll() {
     document.getElementById('pan-quark').value = p.quark?.cookie || '';
     document.getElementById('pan-quark-temp').value = p.quark?.tempDirName || 'MiraPlay_Temp';
 
-    document.getElementById('live-url').value = liveRes.data || '';
-    renderLiveStatus(st.data.live);
+    const lc = liveCfgRes.data || {};
+    document.getElementById('live-url').value = lc.url || '';
+    document.getElementById('live-epg-url').value = lc.epgUrl || '';
+    document.getElementById('live-rtsp-proxy').value = lc.rtspProxy || '';
+    renderLiveFileState(lc);
+    renderLiveStatus(lc.status || st.data.live);
 
     state.sites = sitesRes.data || [];
     state.cms = cmsRes.data || [];
@@ -521,26 +549,97 @@ async function testPanSouSearch() {
   }
 }
 
-function renderLiveStatus(live) {
-  const el = document.getElementById('live-status');
-  if (!live) return;
-  let txt = '已解析 ' + live.groupCount + ' 个分组，共 ' + live.channelCount + ' 个频道';
-  if (live.errors && live.errors.length) {
-    txt += ' ｜ 失败 ' + live.errors.length + ' 条：' + live.errors.map((x) => x.message).join('; ');
+function renderLiveFileState(cfg) {
+  const titleEl = document.getElementById('live-file-title');
+  const clearBtn = document.getElementById('live-clear-local-btn');
+  if (cfg && cfg.hasLocalFile) {
+    const kb = ((cfg.localBytes || 0) / 1024).toFixed(1);
+    titleEl.textContent = '已导入本地文件：' + (cfg.fileName || 'local.m3u') + '（' + kb + ' KB）';
+    clearBtn.style.display = 'inline-block';
+  } else {
+    titleEl.textContent = '未导入本地文件';
+    clearBtn.style.display = 'none';
   }
-  el.textContent = txt;
 }
 
-async function saveLiveUrl() {
+function renderLiveStatus(live) {
+  const el = document.getElementById('live-status');
+  const epgEl = document.getElementById('live-epg-status');
+  if (!live) return;
+  let txt = '已解析 ' + (live.groupCount || 0) + ' 个分组，共 ' + (live.channelCount || 0) + ' 个频道';
+  if (live.catchupCount) txt += '（其中 ' + live.catchupCount + ' 个支持回看）';
+  if (live.errors && live.errors.length) {
+    txt += ' ｜ 远程失败 ' + live.errors.length + ' 条：' + live.errors.map((x) => x.message).join('; ');
+  }
+  el.textContent = txt;
+  if (epgEl) {
+    const urls = Array.isArray(live.epgUrls) ? live.epgUrls : [];
+    if (live.epgLoaded) {
+      epgEl.textContent = 'EPG 已载入：' + live.epgChannelCount + ' 个频道，' + live.epgProgrammeCount + ' 条近 7 天节目单';
+    } else if (urls.length > 0) {
+      epgEl.textContent = '当前生效 EPG：' + urls[0] + '（点进支持回看的频道时自动加载）';
+    } else {
+      epgEl.textContent = '当前未配置 EPG（未匹配到节目单时将自动按整点时段回看）';
+    }
+  }
+}
+
+async function uploadLiveFile(input) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  input.value = '';
   try {
-    const res = await api('/website/api/livetovod/url', {
-      method: 'PUT',
-      body: JSON.stringify({ url: document.getElementById('live-url').value.trim() }),
+    const content = await file.text();
+    const res = await api('/website/api/livetovod/upload', {
+      method: 'POST',
+      body: JSON.stringify({ fileName: file.name, content }),
     });
     renderLiveStatus(res.data);
-    toast('IPTV 直播源已保存并重载');
+    toast(res.msg || '本地直播源已导入');
     loadAll();
   } catch (e) { toast(e.message, true); }
+}
+
+async function clearLocalLiveFile() {
+  try {
+    const res = await api('/website/api/livetovod/local', { method: 'DELETE' });
+    renderLiveStatus(res.data);
+    toast('已清空本地直播源文件');
+    loadAll();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function saveLiveConfig() {
+  try {
+    const res = await api('/website/api/livetovod/config', {
+      method: 'PUT',
+      body: JSON.stringify({
+        url: document.getElementById('live-url').value.trim(),
+        epgUrl: document.getElementById('live-epg-url').value.trim(),
+        rtspProxy: document.getElementById('live-rtsp-proxy').value.trim(),
+      }),
+    });
+    renderLiveStatus(res.data);
+    toast('IPTV 设置已保存并重载');
+    loadAll();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function testLiveEpg() {
+  const epgEl = document.getElementById('live-epg-status');
+  epgEl.textContent = '正在下载并解析 EPG 节目单，请稍候...';
+  try {
+    const res = await api('/website/api/livetovod/test-epg', {
+      method: 'POST',
+      body: JSON.stringify({ epgUrl: document.getElementById('live-epg-url').value.trim() }),
+    });
+    const d = res.data || {};
+    epgEl.textContent = 'EPG 测试成功 (' + d.ms + 'ms)：' + d.epgChannelCount + ' 个频道，' + d.epgProgrammeCount + ' 条近 7 天节目单';
+    toast('EPG 加载成功：' + d.epgProgrammeCount + ' 条节目');
+  } catch (e) {
+    epgEl.textContent = 'EPG 加载失败：' + e.message;
+    toast(e.message, true);
+  }
 }
 
 async function reloadLive() {

@@ -393,7 +393,7 @@ export function createBilibiliSpider({ db, defaultCookie = '' } = {}) {
   return {
     meta: {
       key: 'bilibili',
-      name: 'Bilibili 大会员',
+      name: 'Bilibili',
       type: 3,
       searchable: 1,
       quickSearch: 1,
